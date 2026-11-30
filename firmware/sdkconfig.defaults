@@ -1,0 +1,34 @@
+# Target / flash
+CONFIG_IDF_TARGET="esp32"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# 1 ms tick so a 15 ms report interval is 15 ticks, not 10 ms.
+CONFIG_FREERTOS_HZ=1000
+
+# UART0 carries the binary PC protocol: no console, no boot log, no panic text on it.
+# (The boot ROM still prints at 115200 on reset; the PC parser resyncs past it.)
+CONFIG_ESP_CONSOLE_NONE=y
+CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y
+CONFIG_LOG_DEFAULT_LEVEL_NONE=y
+CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=4096
+
+# Bluetooth: Classic only, Bluedroid, HID device profile.
+# Secure Simple Pairing has no Kconfig switch in IDF 5.5: Bluedroid Classic always includes it.
+# The app turns it on at run time (IO capability "none" = Just Works), see bt_hid.c.
+CONFIG_BT_ENABLED=y
+CONFIG_BT_BLUEDROID_ENABLED=y
+CONFIG_BT_CLASSIC_ENABLED=y
+CONFIG_BT_HID_ENABLED=y
+CONFIG_BT_HID_HOST_ENABLED=n
+CONFIG_BT_HID_DEVICE_ENABLED=y
+CONFIG_BT_HID_REMOVE_DEVICE_BONDING_ENABLED=y
+CONFIG_BT_L2CAP_ENABLED=y
+CONFIG_BT_SDP_COMMON_ENABLED=y
+CONFIG_BT_BLE_ENABLED=n
+CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=y
+CONFIG_BTDM_CTRL_MODEM_SLEEP=n
+CONFIG_BT_BTC_TASK_STACK_SIZE=4096
+CONFIG_BT_STACK_NO_LOG=y

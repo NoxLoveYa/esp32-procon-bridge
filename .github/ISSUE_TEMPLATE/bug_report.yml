@@ -1,0 +1,58 @@
+name: Bug report
+description: Something does not work or behaves wrongly
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. This project is experimental. For results of the hardware test plan
+        (latency, refused reports, link drops) use the **Hardware test report** form instead.
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part?
+      options:
+        - PC app (pc/)
+        - Firmware (firmware/)
+        - Pairing with the console
+        - Documentation
+        - CI / build
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands, in order.
+      placeholder: |
+        1. python pc/bridge.py --port COM5 --pair
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Release or commit, and the firmware version printed at boot (`procon-bridge x.y.z boot`).
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      description: OS, Python version, ESP32 board and USB-UART chip, controller and its VID:PID (from `python pc/bridge.py --list`), console model and system version.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output / logs
+      description: The bridge output including `[esp32]` lines, and the `--list` output if it is about the controller. Remove anything personal.
+      render: text

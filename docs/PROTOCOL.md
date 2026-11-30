@@ -1,0 +1,125 @@
+# Bridge serial protocol (PC <-> ESP32)
+
+Fixed contract between `pc/` (Python bridge app) and `firmware/` (ESP32 Pro Controller emulator).
+Neither side changes it alone: a change to this file must update both halves (and their tests) in the same pull request.
+
+## Link
+
+- ESP32 UART0 (the board's USB-serial chip, CP2102 or CH340), **921600 baud, 8N1**, no flow control.
+- The ESP32 console/log output on UART0 is disabled; logs travel as `LOG` frames.
+- The ESP32 boot ROM prints text at 115200 on reset; the receiver resyncs on the sync bytes and drops bad frames.
+
+## Frame
+
+```
++------+------+------+-----+-----------------+------+
+| 0xA5 | 0x5A | type | len | payload (len B) | crc8 |
++------+------+------+-----+-----------------+------+
+```
+
+- `len`: payload length, 0..255.
+- `crc8`: CRC-8, polynomial 0x07, init 0x00, no reflection, no final XOR, computed over `type`, `len` and `payload`.
+- A frame with a bad CRC or unknown type is dropped silently (the firmware may send a `LOG` about it).
+
+## PC -> ESP32
+
+### 0x10 INPUT (len = 45)
+
+The PC sends already-converted Switch-native values; the firmware copies them into its 0x30 reports untouched.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 3 | Buttons, exactly bytes 3..5 of a Pro Controller 0x30 report (right, shared, left) |
+| 3 | 3 | Left stick, Switch 12-bit packed |
+| 6 | 3 | Right stick, Switch 12-bit packed |
+| 9 | 36 | IMU: 3 samples, each `accel X, Y, Z, gyro X, Y, Z` as int16 little-endian, in Switch units and axes, oldest first |
+
+Button bits:
+
+- Byte 0 (right): Y 0x01, X 0x02, B 0x04, A 0x08, SR 0x10, SL 0x20, R 0x40, ZR 0x80
+- Byte 1 (shared): Minus 0x01, Plus 0x02, RStick 0x04, LStick 0x08, Home 0x10, Capture 0x20, (unused 0x40), ChargingGrip 0x80
+- Byte 2 (left): Down 0x01, Up 0x02, Right 0x04, Left 0x08, SR 0x10, SL 0x20, L 0x40, ZL 0x80
+
+Stick packing (x, y each 0..4095, center 2048, up = larger y):
+
+```
+b0 = x & 0xFF
+b1 = ((x >> 8) & 0x0F) | ((y & 0x0F) << 4)
+b2 = (y >> 4) & 0xFF
+```
+
+IMU convention (both halves must match):
+
+- Scale: accel 4096 LSB per G, gyro 13371/936 LSB per deg/s. The firmware's virtual SPI flash serves factory IMU calibration with origins 0, accel coefficient 0x4000 and gyro coefficient 0x343B (13371), so the Switch reads these scales exactly.
+- Mounting tilt: like a real Pro Controller, the sensor frame is rotated 9.67 deg about Y, so a controller lying flat reads accel (-688, 0, 4038). The PC applies this rotation to accel and gyro after the PlayStation-to-Switch axis swap: `X' = X*cos(t) - Z*sin(t)`, `Z' = X*sin(t) + Z*cos(t)`, `t = 9.67 deg`. The firmware serves the matching 0x6080 horizontal offsets `50 FD 00 00 C6 0F`.
+- Samples: the 3 samples are 5 ms apart and end exactly at the newest pad sample (t, t-5 ms, t-10 ms, interpolated), oldest first in this frame. The window is anchored to the newest sample, not to a fixed grid, so the PC adds no IMU delay. The firmware decides the order inside the 0x30 report.
+
+The PC sends one INPUT immediately for every pad report (250 Hz for a Scuf Omega in PS5 mode), and resends the last state at least every 8 ms if the pad goes quiet. If the firmware gets no valid INPUT for 100 ms, it reports neutral: no buttons, sticks centered, gyro 0 and accel (-688, 0, 4038) for every sample.
+
+When the Bluetooth link drops, the firmware restarts or it forgets the host, the firmware sends RUMBLE with the neutral pattern `00 01 40 40 00 01 40 40`. The PC also stops the motors on any STATUS state other than 4.
+
+### 0x11 COMMAND (len = 1)
+
+| Value | Meaning |
+|---|---|
+| 0x01 | Forget the stored Switch and enter pairing (discoverable) mode |
+| 0x02 | Request a STATUS frame now |
+
+### 0x12 PING (len = 4)
+
+An opaque 4-byte token. The firmware answers with PONG straight from the UART receive task as soon as the frame is parsed, so the PC can measure the serial round trip. When the PC writes a PING and an INPUT together, it writes the PING first.
+
+### 0x13 CONFIG (len = 3)
+
+`key (u8), value (u16 LE)`. Applies at once (key 0x04 at the next connection), is saved to NVS and survives reboots. The firmware answers with a LOG `cfg <key>=<value>`, or `cfg <key> rejected` when out of range. Defaults come from `config.h`.
+
+| Key | Meaning | Range |
+|---|---|---|
+| 0x01 | Minimum gap between 0x30 reports, ms | 1..100 |
+| 0x02 | Send mode: 0 = fixed cadence of the min gap; 1 = send on INPUT arrival, rate-limited by the min gap (a frame that arrives inside the gap is sent when the gap ends), plus a keep-alive `max(min gap, 15 ms)` after the last send when no INPUT arrives (`PROCON_KEEPALIVE_MS`) | 0..1 |
+| 0x03 | Gyro scaling: 0 = none; 1 = scale by elapsed/15 only when elapsed > 15 ms; 2 = always scale by elapsed/15 (elapsed = real time since the last sent 0x30, capped at 100 ms) | 0..2 |
+| 0x04 | Allow Bluetooth sniff mode: 0 = refuse sniff (stay in active mode), 1 = accept the Switch's sniff request | 0..1 |
+| 0xFF | Reset every key to its `config.h` default | value ignored |
+
+## ESP32 -> PC
+
+### 0x20 RUMBLE (len = 8)
+
+The 8 HD-rumble bytes from the Switch's latest output report 0x01 or 0x10 (left 4 bytes, right 4 bytes), sent when they change and with the neutral pattern on disconnect (see INPUT section).
+
+### 0x21 STATUS (len = 2)
+
+| Offset | Field |
+|---|---|
+| 0 | State: 0 = idle, 1 = discoverable/pairing, 2 = connecting, 3 = connected (handshake running), 4 = connected and streaming 0x30 reports |
+| 1 | Player LED byte last set by the Switch (subcommand 0x30 argument) |
+
+Sent on every state change, on COMMAND 0x02, and once per second.
+
+### 0x22 LOG (len = 1..255)
+
+ASCII text, no terminator. The PC prints it.
+
+### 0x23 STATS (len = 26)
+
+Sent once per second while STATUS is 3 or 4. Every field is u16 little-endian and covers the last second.
+
+| Offset | Field |
+|---|---|
+| 0 | 0x30 reports accepted by the stack |
+| 2 | 0x30 reports refused or congested |
+| 4 | INPUT frames received |
+| 6 | Average wait from INPUT arrival to the send call of the report that carries it, us |
+| 8 | Max of the same wait, us |
+| 10 | Average time from send call to the stack's send-report event, us. This is the stack enqueue time into L2CAP, not air transmission |
+| 12 | Max of the same, us |
+| 14 | Current sniff interval in 0.625 ms slots, 0 = active mode |
+| 16 | Current min gap, ms (key 0x01) |
+| 18 | Current send mode (key 0x02) |
+| 20 | Current gyro scaling (key 0x03) |
+| 22 | Allow sniff (key 0x04) |
+| 24 | Effective gap in ms now in use, after congestion back-off (equals offset 16 when there is no back-off) |
+
+### 0x24 PONG (len = 8)
+
+The 4-byte PING token, then the ESP32's `esp_timer_get_time()` in us as u32 LE.

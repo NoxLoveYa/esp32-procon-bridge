@@ -1,0 +1,132 @@
+name: Hardware test report
+description: Results from docs/LATENCY.md on a real ESP32 and console (successes and failures)
+title: "Hardware test: "
+labels: [hardware-test]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. This is the most useful kind of report: the project has not been verified on a real
+        Switch 2 yet. Follow [docs/LATENCY.md](https://github.com/NoxLoveYa/esp32-procon-bridge/blob/main/docs/LATENCY.md)
+        and fill one report per setup. Failures ("never paired", "dropped after 20 s") are just as
+        useful as clean runs. Remove anything personal from pasted logs.
+  - type: input
+    id: firmware_version
+    attributes:
+      label: Firmware version
+      description: Printed at boot by the bridge as `procon-bridge x.y.z boot`, or the release / commit you flashed.
+    validations:
+      required: true
+  - type: input
+    id: console
+    attributes:
+      label: Console and system version
+      placeholder: Switch 2, system version 20.x / Switch 1, 19.x
+    validations:
+      required: true
+  - type: input
+    id: board
+    attributes:
+      label: ESP32 board
+      description: Classic ESP32-WROOM-32 only. Board name and USB-UART chip (CP2102 / CH340).
+    validations:
+      required: true
+  - type: input
+    id: controller
+    attributes:
+      label: Controller
+      description: Model, mode and VID:PID from `--list`.
+      placeholder: SCUF Omega, receiver in PS5 mode, 1B1C:3A29
+    validations:
+      required: true
+  - type: dropdown
+    id: paired
+    attributes:
+      label: Did it pair and stream (STATUS state 4)?
+      options:
+        - "Yes, stable"
+        - "Yes, but link drops"
+        - "Paired but never reached streaming"
+        - "Never paired"
+    validations:
+      required: true
+  - type: input
+    id: gap
+    attributes:
+      label: gap (ms)
+      description: Configured minimum gap between Bluetooth reports.
+    validations:
+      required: true
+  - type: input
+    id: eff_gap
+    attributes:
+      label: Effective gap (ms)
+      description: Highest effective gap in the summary (`gap=8 (eff 32!)` -> 32). The plain gap if the summary shows no `(eff N!)`.
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: mode
+      options:
+        - "1 (send on INPUT arrival, default)"
+        - "0 (fixed cadence)"
+    validations:
+      required: true
+  - type: dropdown
+    id: gyro
+    attributes:
+      label: gyro
+      options:
+        - "2 (always elapsed/15, default)"
+        - "1 (only above 15 ms)"
+        - "0 (none)"
+    validations:
+      required: true
+  - type: dropdown
+    id: sniff
+    attributes:
+      label: sniff
+      options:
+        - "1 (allowed, default)"
+        - "0 (refused)"
+    validations:
+      required: true
+  - type: input
+    id: refused
+    attributes:
+      label: Refused total
+      description: From the summary. 0 is the goal.
+    validations:
+      required: true
+  - type: input
+    id: drops
+    attributes:
+      label: Link drops
+      description: "Number of drops seen during the run (a `[esp32] state:` line other than `streaming`, controller lost, or the game losing the controller)."
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Latency summary
+      description: Paste the summary printed at the end of `--latency --latency-seconds N`.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: gyro_check
+    attributes:
+      label: Gyro check (optional)
+      description: On-screen angle for a true 90 degree turn at slow and fast speed, per gyro mode you tried.
+  - type: textarea
+    id: camera
+    attributes:
+      label: Camera test (optional)
+      description: "240 fps test: average frames over 20 presses for the bridge and for a native controller."
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes and `[esp32]` log lines
+      description: Pairing steps that were needed, `class of device 0x...`, `acl disconnected, reason 0x..`, anything odd.
+      render: text

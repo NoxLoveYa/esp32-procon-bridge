@@ -1,0 +1,22 @@
+* text=auto
+
+# Sources, docs and config always use LF, also on Windows checkouts.
+*.md   text eol=lf
+*.py   text eol=lf
+*.c    text eol=lf
+*.h    text eol=lf
+*.ini  text eol=lf
+*.csv  text eol=lf
+*.txt  text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+*.defaults text eol=lf
+CMakeLists.txt text eol=lf
+LICENSE text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf
+
+# Binary
+*.bin binary
+*.png binary
+*.jpg binary
