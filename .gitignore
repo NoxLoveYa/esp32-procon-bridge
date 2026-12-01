@@ -19,6 +19,7 @@ env/
 .pio/
 firmware/sdkconfig.*
 !firmware/sdkconfig.defaults
+!firmware/sdkconfig.debug
 firmware/managed_components/
 firmware/dependencies.lock
 
@@ -28,6 +29,9 @@ firmware/dependencies.lock
 *.code-workspace
 *.swp
 *~
+
+# Logs and captures
+*.log
 
 # OS junk
 .DS_Store
