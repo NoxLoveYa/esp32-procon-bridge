@@ -1593,6 +1593,9 @@ fn s09_a_cod_without_the_limited_bit_is_rewritten_and_the_scan_relatched() {
         "{d} us after the rewrite"
     );
 
+    // The cycle's answers are not logged (the C firmware passed no callback; hardware parity H01).
+    assert_eq!(n(&s, "hci 0x0C1A"), 0);
+
     // It happens again (a mode change): rewritten and relatched again, but the line only once.
     let mut scan = s.p().stack.scan.get();
     scan.cod = 0x000508;

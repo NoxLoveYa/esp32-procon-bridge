@@ -6,6 +6,7 @@
  *
  * A build without CONFIG_PROCON_DEBUG_LOG compiles the functions to stubs.
  */
+#include "sdkconfig.h" /* before the test below: nothing else includes it first, and without it every build is a stub */
 #include "procon_bt_shim.h"
 
 #if CONFIG_PROCON_DEBUG_LOG

@@ -24,7 +24,7 @@ c-parity = ["dep:cc"]
 # off, and this crate must not pull in `std`.
 procon-protocol = { path = "../procon-protocol", default-features = false }
 # Portable critical sections for the state the firmware's tasks share (`bridge`, docs/V2-DESIGN.md
-# 3.6). The firmware gets its implementation from esp-idf-hal (feature `critical-section`); host
+# 3.6). The firmware gets its implementation from `firmware-rs/src/platform/espidf/critical.rs` (an IDF spinlock); host
 # tests use the `std` one (dev-dependency below).
 critical-section = "1.2"
 

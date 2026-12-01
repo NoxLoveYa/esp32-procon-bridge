@@ -217,6 +217,9 @@ impl<P: Platform> Bridge<P> {
     /// `hci 0xOPCODE status 0xSS: ..` with the first 12 parameter bytes in hex, each followed by a space
     /// (F52), in [`drain_hci_results`](Self::drain_hci_results). The C firmware formatted on `hciT`.
     pub fn on_hci_result(&self, opcode: u16, status: u8, params: &[u8]) {
+        if opcode == super::mgr::SCAN_ENABLE {
+            return; // the scan-enable cycle (relatch_scan_enable): the C firmware sent it with no callback
+        }
         let r = HciResult::new(opcode, status, params);
         if self.hci.with(|q| q.push(r)) {
             self.platform.wake_mgr();

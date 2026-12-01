@@ -17,6 +17,7 @@
  *    hci_layer_get_interface()->transmit_command (hci/hci_layer.h, hci_layer.c:262, which queues the
  *    command and reads the callbacks from the metadata). BTM_Read* (stack/btm_api.h) for the scan state.
  */
+#include "sdkconfig.h" /* CONFIG_PROCON_DEBUG_LOG is tested below */
 #include "procon_bt_shim.h"
 
 #include <string.h>

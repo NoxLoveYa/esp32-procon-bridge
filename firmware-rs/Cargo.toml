@@ -18,7 +18,8 @@ debug-log = ["procon-fw-core/debug-cmds"]
 procon-fw-core = { path = "../app/crates/procon-fw-core" }
 procon-protocol = { path = "../app/crates/procon-protocol", default-features = false }
 esp-idf-sys = { version = "=0.39.0", features = ["binstart"] }
-esp-idf-hal = { version = "=0.48.0", features = ["critical-section"] }
+esp-idf-hal = { version = "=0.48.0" }
+critical-section = "1.2"
 # NVS (esp_idf_svc::nvs) has no cargo feature of its own: `std` brings `alloc`, which enables the module.
 esp-idf-svc = { version = "=0.54.2", default-features = false, features = ["std"] }
 

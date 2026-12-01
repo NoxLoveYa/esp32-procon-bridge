@@ -6,6 +6,7 @@
 #[cfg(feature = "debug-log")]
 pub mod alloc_count;
 pub mod clock;
+pub mod critical;
 // Only the debug build switches log levels (debug_log.rs).
 #[cfg(feature = "debug-log")]
 pub mod log;

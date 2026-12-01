@@ -16,7 +16,7 @@ fn reached(t: Ms32, deadline: Ms32) -> bool {
 }
 
 /// HCI Write Scan Enable (the relatch of the scan after a CoD rewrite).
-const SCAN_ENABLE: u16 = 0x0C1A;
+pub(super) const SCAN_ENABLE: u16 = 0x0C1A;
 /// Raw HCI reads that tell what the controller itself is doing (F52).
 const PROBES: [u16; 4] = [0x0C19, 0x0C38, 0x0C39, 0x0C23];
 

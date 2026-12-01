@@ -534,7 +534,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5995e088a0fa48da266680c05cfdb2ce4893816a0cb9c8b5823fbef77f23407"
 dependencies = [
  "atomic-waker",
- "critical-section",
  "embassy-sync",
  "embedded-can",
  "embedded-hal 0.2.7",
@@ -1032,6 +1031,7 @@ dependencies = [
 name = "procon-firmware"
 version = "0.4.0"
 dependencies = [
+ "critical-section",
  "embuild",
  "esp-idf-hal",
  "esp-idf-svc",
