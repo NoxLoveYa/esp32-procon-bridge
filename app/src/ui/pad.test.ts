@@ -7,7 +7,7 @@ assert.ok(isDown(m, "cross") && isDown(m, "r1") && isDown(m, "touchpad"), "press
 assert.ok(!isDown(m, "circle") && !isDown(m, "l1"), "the others do not");
 assert.equal(buttonMask(), 0);
 
-// labels: positional keeps the place, label keeps the name (pc/convert.py map_buttons)
+// labels: positional keeps the place, label keeps the name (the Python reference's convert.py map_buttons)
 assert.deepEqual(["cross", "circle", "square", "triangle"].map((b) => switchLabel(b as never, "positional")), ["B", "A", "Y", "X"]);
 assert.deepEqual(["cross", "circle", "square", "triangle"].map((b) => switchLabel(b as never, "label")), ["A", "B", "X", "Y"]);
 assert.deepEqual(["l1", "r1", "l2", "r2", "create", "options", "ps", "touchpad"].map((b) => switchLabel(b as never, "positional")), ["L", "R", "ZL", "ZR", "−", "+", "Home", "Capture"]);

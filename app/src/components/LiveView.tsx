@@ -6,6 +6,7 @@ import { RawReport } from "./RawReport";
 import { Segmented } from "./Segmented";
 import { Sparkline } from "./Sparkline";
 import { StickPlot } from "./StickPlot";
+import { TouchpadPlot } from "./TouchpadPlot";
 import { TriggerBar } from "./TriggerBar";
 
 function PadRate() {
@@ -28,11 +29,12 @@ function MiniLatency() {
   );
 }
 
-/** The live controller view: the pad, both sticks, the analog triggers with their threshold, the IMU and the raw report. */
+/** The live controller view: the pad, both sticks, the analog triggers with their threshold, the touchpad (in joystick mode), the IMU and the raw report. */
 export function LiveView() {
   const layout = useStore((s) => s.settings?.mapping.layout ?? "positional");
   const editSetting = useStore((s) => s.editSetting);
   const hasSettings = useStore((s) => s.settings !== null);
+  const joystick = useStore((s) => s.settings?.mapping.touchpad.mode === "joystick");
 
   return (
     <section className="card live" aria-label="Live controller">
@@ -67,7 +69,13 @@ export function LiveView() {
           </div>
           <div className="stick-legend dim">
             <span className="lg hollow" /> pad <span className="lg solid" /> sent to the Switch <span className="lg dz" /> deadzone
+            {joystick && (
+              <>
+                <span className="lg touch" /> touchpad
+              </>
+            )}
           </div>
+          {joystick && <TouchpadPlot />}
           <ImuBars />
         </div>
       </div>

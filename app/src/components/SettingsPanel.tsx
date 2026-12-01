@@ -1,34 +1,24 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { setSettingsValidator, useStore } from "../store";
 import { DEADZONE_STEP, DEADZONE_TOP, THRESHOLD_MAX, THRESHOLD_MIN, espRows, validateSetting } from "../ui/settingsForm";
 import { ConfigRow } from "./ConfigRow";
 import { DevicesPanel } from "./DevicesPanel";
 import { NumberField } from "./NumberField";
 import { Segmented } from "./Segmented";
+import { SetRow as Row } from "./SetRow";
 import { Slider } from "./Slider";
+import { TouchpadCard } from "./TouchpadCard";
 
 // The store's own check covers the same ranges; this one adds the devices and the "one of the options" rule of a key.
 setSettingsValidator(validateSetting);
 
-/** The four face buttons: where the layouts differ (pc/README.md, "Button mapping"). Everything else maps the same. */
+/** The four face buttons: where the layouts differ (docs/CONTROLLERS.md, "Button mapping"). Everything else maps the same. */
 const FACE: { ps: string; positional: string; label: string }[] = [
   { ps: "Cross (bottom)", positional: "B", label: "A" },
   { ps: "Circle (right)", positional: "A", label: "B" },
   { ps: "Square (left)", positional: "Y", label: "X" },
   { ps: "Triangle (top)", positional: "X", label: "Y" },
 ];
-
-function Row({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
-  return (
-    <div className="set-row">
-      <div className="cfg-text">
-        <b>{title}</b>
-        {hint && <small className="dim">{hint}</small>}
-      </div>
-      <div className="cfg-control">{children}</div>
-    </div>
-  );
-}
 
 function MappingCard() {
   const mapping = useStore((s) => s.settings?.mapping ?? null);
@@ -168,7 +158,7 @@ function EspLinkCard() {
   );
 }
 
-/** The Settings section: the mapping, the ESP32 link (rendered from the key table), and the devices (collapsed). */
+/** The Settings section: the mapping, the touchpad, the ESP32 link (rendered from the key table), and the devices (collapsed). */
 export function SettingsPanel() {
   const loaded = useStore((s) => s.settings !== null);
 
@@ -183,6 +173,7 @@ export function SettingsPanel() {
       {loaded ? (
         <>
           <MappingCard />
+          <TouchpadCard />
           <EspLinkCard />
           <DevicesPanel />
         </>

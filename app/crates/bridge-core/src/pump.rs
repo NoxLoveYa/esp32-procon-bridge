@@ -1,4 +1,4 @@
-//! The `bridge-input` loop (design section 4.3). Port of `Bridge._pump` in `pc/bridge.py`: block in a HID
+//! The `bridge-input` loop (design section 4.3): block in a HID
 //! read for at most 8 ms; for every report parse, convert, encode and write one INPUT frame at once; when
 //! the pad is quiet for 8 ms send the last state again; every 100 ms (while measuring) put a PING in
 //! front of the INPUT in the same write; step the rumble.
@@ -27,7 +27,9 @@ use crate::io::{
     Clock, FrameWriter, Handoff, HidPort, InputCtl, LinkLost, LinkShared, LiveState, PadLost,
     PadSetup, PingTable, ReportSample,
 };
-use crate::parse::{build_rumble_report, parse_report, DS_RUMBLE_LEN};
+use crate::parse::{
+    build_rumble_report, parse_report_with, touch_layout_for, TouchLayout, DS_RUMBLE_LEN,
+};
 use crate::sys::{self, PriorityPref};
 use crate::telemetry::{InputEnds, InputShared, PumpEvent};
 
@@ -62,6 +64,8 @@ pub enum Flow {
 struct PadRun {
     port: Box<dyn HidPort>,
     setup: PadSetup,
+    /// Where this device's reports carry the touch block (a per-device quirk).
+    touch_layout: TouchLayout,
     conv: Converter,
     have_state: bool,
     /// Reports that failed to parse, in a row from the start of this pad.
@@ -210,6 +214,7 @@ impl Pump {
         self.pad = Some(PadRun {
             port,
             conv: Converter::from_settings(&setup.calibration, &settings),
+            touch_layout: touch_layout_for(setup.vid, setup.pid, setup.format),
             setup,
             have_state: false,
             unparsed: 0,
@@ -341,7 +346,7 @@ impl Pump {
                         }
                     }
                     if n > 0 {
-                        match parse_report(p.setup.format, &buf[..n]) {
+                        match parse_report_with(p.setup.format, p.touch_layout, &buf[..n]) {
                             None => {
                                 p.unparsed = p.unparsed.saturating_add(1);
                                 ends.shared.count_unparsed();
@@ -377,6 +382,7 @@ impl Pump {
                                 live.head = p.conv.head();
                                 live.imu_newest = p.conv.imu_newest();
                                 live.stalled = p.conv.stalled(t0);
+                                live.touch = p.conv.touch_live(t0);
                                 live.set_raw(&buf[..n]);
                                 live.reports = ends.shared.reports();
                                 ends.live.write(live.clone());
@@ -391,6 +397,8 @@ impl Pump {
                         ends.shared.count_keepalive();
                         live.imu_newest = p.conv.imu_newest();
                         live.stalled = p.conv.stalled(t0);
+                        // the stale guard and the release decay show here too
+                        live.touch = p.conv.touch_live(t0);
                         ends.live.write(live.clone());
                     } else if t0 - p.started > NO_REPORTS_AFTER && p.unparsed == 0 {
                         if ends.events.push(PumpEvent::NoReports).is_err() {

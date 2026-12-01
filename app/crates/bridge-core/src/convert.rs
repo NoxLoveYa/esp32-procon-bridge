@@ -1,5 +1,5 @@
 //! PlayStation pad state -> Nintendo Switch Pro Controller values: buttons, sticks, and the
-//! [`Converter`] that turns pad reports into INPUT payloads. Port of `pc/convert.py` (the IMU parts live
+//! [`Converter`] that turns pad reports into INPUT payloads. The IMU parts live
 //! in [`crate::imu`], rumble in [`crate::rumble`]). Output matches PROTOCOL.md INPUT (0x10).
 //!
 //! Timing: the Switch wants 3 samples 5 ms apart per report. Each INPUT frame carries the pad's IMU
@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::imu::{ImuClock, ImuConverter, ImuResampler, Sample};
 use crate::parse::{ImuCalibration, PadState};
+use crate::touch::{combine, ClickMode, TargetStick, TouchCfg, TouchLive, TouchMode, TouchStick};
 
 /// The firmware's stick calibration: center 2048, +-0x700 to the edges.
 pub const STICK_CENTER: i32 = 2048;
@@ -133,6 +134,23 @@ pub fn map_buttons(s: &PadState, layout: Layout, trigger_threshold: u8) -> [u8; 
     [right, shared, left]
 }
 
+/// The touchpad click in joystick mode: Capture stays as `map_buttons` made it, `none` drops it, `stick`
+/// turns it into a press of the target stick.
+fn apply_click(mut b: [u8; 3], s: &PadState, cfg: &TouchCfg) -> [u8; 3] {
+    if cfg.click == ClickMode::Capture {
+        return b;
+    }
+    // Capture is set by the touchpad press alone.
+    b[1] &= !S_CAPTURE;
+    if cfg.click == ClickMode::Stick && s.touchpad {
+        b[1] |= match cfg.stick {
+            TargetStick::Left => S_LSTICK,
+            TargetStick::Right => S_RSTICK,
+        };
+    }
+    b
+}
+
 /// 0..255 (128 = center) -> -1..1, exact at 0, 128 and 255.
 const fn axis(v: usize) -> f64 {
     let d = v as f64 - 128.0;
@@ -164,6 +182,13 @@ pub static AXIS_F: [f64; 256] = build_axis_table();
 /// unit circle (exact: `sqrt` is correctly rounded). Deadzone > 0 uses `hypot`; Python's `math.hypot`
 /// is not the C one, so those results may differ by one count (the golden check allows it).
 pub fn stick_to_switch(x: u8, y: u8, deadzone: f64) -> (i32, i32) {
+    let (nx, ny) = stick_norm(x, y, deadzone);
+    (to12(nx), to12(ny))
+}
+
+/// The normalised stick vector behind [`stick_to_switch`] (deadzone and unit-circle clamp applied, up =
+/// +y), before the 12-bit rounding. The touchpad joystick mode combines its contribution here.
+pub fn stick_norm(x: u8, y: u8, deadzone: f64) -> (f64, f64) {
     let mut nx = AXIS_F[usize::from(x)];
     let mut ny = -AXIS_F[usize::from(y)];
     if deadzone <= 0.0 {
@@ -173,7 +198,7 @@ pub fn stick_to_switch(x: u8, y: u8, deadzone: f64) -> (i32, i32) {
             nx *= k;
             ny *= k;
         }
-        return (to12(nx), to12(ny));
+        return (nx, ny);
     }
     let mag = nx.hypot(ny);
     if mag <= deadzone {
@@ -184,7 +209,7 @@ pub fn stick_to_switch(x: u8, y: u8, deadzone: f64) -> (i32, i32) {
         nx *= k;
         ny *= k;
     }
-    (to12(nx), to12(ny))
+    (nx, ny)
 }
 
 /// -1..1 -> 12-bit stick value: `clamp(round_ties_even(2048 + n * 1792), 0, 4095)`.
@@ -207,6 +232,8 @@ pub struct ConvSettings {
     pub trigger_threshold: u8,
     /// Write rumble reports to the pad (when it can).
     pub rumble: bool,
+    /// The touchpad: `mode` default leaves everything as it was.
+    pub touch: TouchCfg,
 }
 
 impl Default for ConvSettings {
@@ -216,6 +243,7 @@ impl Default for ConvSettings {
             deadzone: 0.0,
             trigger_threshold: DEFAULT_TRIGGER_THRESHOLD,
             rumble: true,
+            touch: TouchCfg::default(),
         }
     }
 }
@@ -237,6 +265,11 @@ pub struct Converter {
     fed: bool,
     /// (timestamp, gyro, accel) of the last report fed to the IMU path.
     last_sample: Option<(Option<u32>, [i16; 3], [i16; 3])>,
+    /// The touchpad settings; nothing below runs unless `touch_cfg.mode` is joystick.
+    pub touch_cfg: TouchCfg,
+    touch: TouchStick,
+    /// The touch stick contribution the current `head` was built with.
+    touch_applied: [f64; 2],
 }
 
 impl Converter {
@@ -253,6 +286,9 @@ impl Converter {
             has_head: false,
             fed: false,
             last_sample: None,
+            touch_cfg: TouchCfg::default(),
+            touch: TouchStick::new(),
+            touch_applied: [0.0; 2],
         }
     }
 
@@ -268,22 +304,40 @@ impl Converter {
 
     /// Converter for a pad's calibration and the user's settings.
     pub fn from_settings(cal: &ImuCalibration, s: &ConvSettings) -> Self {
-        Converter::new(cal, s.layout, s.deadzone, s.trigger_threshold)
+        let mut conv = Converter::new(cal, s.layout, s.deadzone, s.trigger_threshold);
+        conv.touch_cfg = s.touch;
+        conv
     }
 
-    /// Change layout, deadzone and threshold live; the head is rebuilt from the latest report now.
+    /// Change layout, deadzone, threshold and touchpad settings live; the head is rebuilt from the latest
+    /// report now. Switching the touchpad mode starts its velocity state afresh.
     pub fn set_settings(&mut self, s: &ConvSettings) {
         self.layout = s.layout;
         self.deadzone = s.deadzone;
         self.trigger_threshold = s.trigger_threshold;
+        if s.touch.mode != self.touch_cfg.mode {
+            self.touch.reset();
+            self.touch_applied = [0.0; 2];
+        }
+        self.touch_cfg = s.touch;
         if self.has_head {
             self.head = self.build_head(&self.state);
         }
     }
 
+    fn joystick(&self) -> bool {
+        self.touch_cfg.mode == TouchMode::Joystick
+    }
+
     /// Feed one pad report; `arrival` is its clock time.
     pub fn update(&mut self, s: &PadState, arrival: f64) {
         self.state = *s;
+        if self.joystick() {
+            // Before the repeat check below: a repeat carries no motion, but the finger-up decay and
+            // the smoothing must still run.
+            self.touch.feed(arrival, s, &self.touch_cfg);
+            self.touch_applied = self.touch.output(arrival);
+        }
         self.head = self.build_head(s);
         self.has_head = true;
         self.fed = true;
@@ -306,12 +360,31 @@ impl Converter {
 
     fn build_head(&self, s: &PadState) -> [u8; 9] {
         let mut head = [0u8; 9];
-        head[..3].copy_from_slice(&map_buttons(s, self.layout, self.trigger_threshold));
-        let (lx, ly) = stick_to_switch(s.lx, s.ly, self.deadzone);
+        let mut buttons = map_buttons(s, self.layout, self.trigger_threshold);
+        if self.joystick() {
+            buttons = apply_click(buttons, s, &self.touch_cfg);
+        }
+        head[..3].copy_from_slice(&buttons);
+        let (lx, ly) = self.stick(TargetStick::Left, s.lx, s.ly);
         head[3..6].copy_from_slice(&pack_stick(lx, ly));
-        let (rx, ry) = stick_to_switch(s.rx, s.ry, self.deadzone);
+        let (rx, ry) = self.stick(TargetStick::Right, s.rx, s.ry);
         head[6..9].copy_from_slice(&pack_stick(rx, ry));
         head
+    }
+
+    /// One stick of the head: the physical stick, plus the touchpad when this is its target stick.
+    fn stick(&self, which: TargetStick, x: u8, y: u8) -> (i32, i32) {
+        if !self.joystick() || self.touch_cfg.stick != which || self.touch_applied == [0.0; 2] {
+            return stick_to_switch(x, y, self.deadzone);
+        }
+        let (nx, ny) = stick_norm(x, y, self.deadzone);
+        let v = combine([nx, ny], self.touch_applied, self.touch_cfg.combine);
+        (to12(v[0]), to12(v[1]))
+    }
+
+    /// The touchpad's contribution at `now` for the live view: `None` unless the mode is joystick.
+    pub fn touch_live(&self, now: f64) -> Option<TouchLive> {
+        self.joystick().then(|| self.touch.live(now))
     }
 
     /// INPUT payload (45 bytes) for the latest report; `now` only matters for a stalled stream.
@@ -320,6 +393,14 @@ impl Converter {
             // Nothing fed yet: neutral pad.
             self.head = self.build_head(&self.state);
             self.has_head = true;
+        }
+        if self.joystick() {
+            // The stale guard: no report for 100 ms and the touch contribution reads 0.
+            let applied = self.touch.output(now);
+            if applied != self.touch_applied {
+                self.touch_applied = applied;
+                self.head = self.build_head(&self.state);
+            }
         }
         let mut out = [0u8; INPUT_LEN];
         out[..9].copy_from_slice(&self.head);

@@ -1,5 +1,5 @@
 //! IMU: PlayStation device axes -> Pro Controller axes and units, the 3-sample resampler window, and
-//! the drift-proof pad clock. Port of `ImuConverter`, `ImuResampler` and `ImuClock` in `pc/convert.py`.
+//! the drift-proof pad clock. Port of `ImuConverter`, `ImuResampler` and `ImuClock` in the Python reference's `convert.py`.
 //!
 //! # Axis mapping (PlayStation device axes -> Pro Controller axes)
 //!

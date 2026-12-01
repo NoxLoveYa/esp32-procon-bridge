@@ -1,5 +1,5 @@
 //! The input loop against fakes: `FakeHid` + `VirtualClock` + a capturing writer. Ports the pump, Omega
-//! and rumble tests of `pc/tests/test_bridge.py`, plus the tests of what the Rust design adds (control
+//! and rumble tests of the Python bridge's tests, plus the tests of what the Rust design adds (control
 //! ring, hand-off ring, live state, event ring, thread).
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -630,6 +630,93 @@ fn with_a_pad_and_no_link_the_live_state_still_flows_and_nothing_is_written() {
     assert!(!live.stalled);
     assert_eq!(rig.sup.drain_samples(|_| {}), 40);
     assert!(rig.sup.shared().pad_present() && !rig.sup.shared().link_present());
+}
+
+/// The live state carries the touchpad's operating point in joystick mode (reports and keep-alives
+/// alike) and nothing in default mode.
+#[test]
+fn the_live_state_carries_the_touch_operating_point_in_joystick_mode_only() {
+    use bridge_core::parse::TouchPoint;
+    use bridge_core::touch::{Curve, TouchCfg, TouchMode};
+    let run = |mode: TouchMode| {
+        let mut rig = Rig::new();
+        let start = rig.start();
+        // a finger moving right at 0.5 pad widths per second: 960 units/s = 3.84 units per 4 ms
+        let dev = FakeHid::new(&rig.clock, times(start, 60, 0.004))
+            .make(|i| {
+                DsReport {
+                    touch: [
+                        TouchPoint {
+                            active: true,
+                            id: 1,
+                            x: 400 + (i as f64 * 3.84) as u16,
+                            y: 500,
+                        },
+                        TouchPoint::default(),
+                    ],
+                    ts: (i as f64 * 0.004 / DS_TS_UNIT).round_ties_even() as u32,
+                    accel: [0, 8192, 0],
+                    ..Default::default()
+                }
+                .build()
+            })
+            .end(start + 0.5);
+        let mut port = dev.clone();
+        let input = SetupInput {
+            format: Some(Format::DualSense),
+            bus_bluetooth: Some(false),
+            vid: 0x054C,
+            pid: 0x0CE6,
+            has_motors: true,
+            conv: ConvSettings {
+                touch: TouchCfg {
+                    mode,
+                    smoothing_ms: 0,
+                    deadzone: 0.0,
+                    curve: Curve::Linear,
+                    ..TouchCfg::default()
+                },
+                ..ConvSettings::default()
+            },
+        };
+        let setup = setup_pad(&mut port, rig.clock.as_ref(), &input)
+            .expect("setup")
+            .0;
+        rig.pad(&dev, setup);
+        for _ in 0..60 {
+            rig.pump.step();
+        }
+        let after_reports = rig.sup.live().clone();
+        // the pad goes quiet: the keep-alive path publishes the stale guard (the output reads 0)
+        for _ in 0..16 {
+            // 8 ms each: 128 ms without a report, past the 100 ms of the guard
+            rig.pump.step();
+        }
+        (after_reports, rig.sup.live().clone())
+    };
+    let (reports, quiet) = run(TouchMode::Joystick);
+    let t = reports
+        .touch
+        .expect("joystick mode publishes the touch values");
+    assert!(
+        // whole pad units: the finger steps 3 or 4 per report, so the speed wobbles around 0.5
+        (t.speed - 0.5).abs() < 0.05 && (t.m - 0.333).abs() < 0.05,
+        "{t:?}"
+    );
+    assert!(t.out[0] > 0.3 && t.out[1].abs() < 1e-6, "{t:?}");
+    assert!(reports.pad.touch[0].active && reports.pad.touch_valid);
+    let q = quiet.touch.expect("still joystick mode");
+    assert_eq!(
+        q.out,
+        [0.0, 0.0],
+        "the keep-alive path applies the stale guard: {q:?}"
+    );
+    let (reports, quiet) = run(TouchMode::Default);
+    assert!(reports.touch.is_none() && quiet.touch.is_none());
+    assert!(
+        reports.pad.touch[0].active,
+        "the raw touch points are published either way"
+    );
 }
 
 #[test]

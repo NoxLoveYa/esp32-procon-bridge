@@ -22,11 +22,12 @@ use thiserror::Error;
 
 use crate::convert::{ConvSettings, Layout, DEFAULT_TRIGGER_THRESHOLD};
 use crate::parse::Format;
+use crate::touch::{ClickMode, Combine, Curve, TargetStick, TouchCfg, TouchMode};
 
 /// Version written to `Settings.version`.
 pub const SETTINGS_VERSION: u32 = 1;
 
-/// Highest accepted deadzone is just below this (`0 <= d < 0.9`, like `bridge.py --deadzone`).
+/// Highest accepted deadzone is just below this (`0 <= d < 0.9`).
 pub const DEADZONE_LIMIT: f64 = 0.9;
 
 /// Why a settings change was refused. `Display` is the sentence for the user.
@@ -43,6 +44,11 @@ pub enum SettingsError {
         max: u16,
         value: u16,
     },
+    /// A touchpad setting: the sentence already names the field (`touchpad.sensitivity must be ...`).
+    #[error("{0}")]
+    Touchpad(String),
+    #[error("unknown board '{0}': choose Automatic or one of the boards of the list")]
+    UnknownBoard(String),
 }
 
 fn esp_key_list() -> String {
@@ -61,6 +67,8 @@ pub struct Mapping {
     pub deadzone: f64,
     pub trigger_threshold: u8,
     pub rumble: bool,
+    /// The touchpad: default (Capture button) or joystick mode (design section 6.4).
+    pub touchpad: TouchCfg,
 }
 
 impl Default for Mapping {
@@ -70,6 +78,7 @@ impl Default for Mapping {
             deadzone: 0.0,
             trigger_threshold: DEFAULT_TRIGGER_THRESHOLD,
             rumble: true,
+            touchpad: TouchCfg::default(),
         }
     }
 }
@@ -97,6 +106,8 @@ pub struct Devices {
     /// Force the report layout.
     pub format: Option<Format>,
     pub last_port: Option<PortId>,
+    /// The board the user says this is (`boards/<id>`); `None` = the app decides (firmware INFO, chip detection).
+    pub board: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +185,27 @@ fn section<'a>(
     }
 }
 
+/// `mapping.touchpad` from a JSON object: every field that does not parse (wrong type, unknown enum
+/// word, a curve of an unknown kind) goes back to its default with a warning; unknown fields are
+/// dropped. Values that parse but are out of range are fixed afterwards by [`Settings::sanitize`].
+fn touchpad_lenient(t: &Map<String, Value>, warn: &mut Vec<String>) -> TouchCfg {
+    let d = TouchCfg::default();
+    let p = "mapping.touchpad.";
+    TouchCfg {
+        mode: take::<TouchMode>(t, "mode", p, d.mode, warn),
+        stick: take::<TargetStick>(t, "stick", p, d.stick, warn),
+        sensitivity: take(t, "sensitivity", p, d.sensitivity, warn),
+        deadzone: take(t, "deadzone", p, d.deadzone, warn),
+        max_deflection: take(t, "max_deflection", p, d.max_deflection, warn),
+        smoothing_ms: take(t, "smoothing_ms", p, d.smoothing_ms, warn),
+        release_ms: take(t, "release_ms", p, d.release_ms, warn),
+        combine: take::<Combine>(t, "combine", p, d.combine, warn),
+        invert_y: take(t, "invert_y", p, d.invert_y, warn),
+        click: take::<ClickMode>(t, "click", p, d.click, warn),
+        curve: take::<Curve>(t, "curve", p, d.curve, warn),
+    }
+}
+
 impl Settings {
     /// The conversion settings `bridge-input` needs.
     pub fn conv_settings(&self) -> ConvSettings {
@@ -182,6 +214,7 @@ impl Settings {
             deadzone: self.mapping.deadzone,
             trigger_threshold: self.mapping.trigger_threshold,
             rumble: self.mapping.rumble,
+            touch: self.mapping.touchpad,
         }
     }
 
@@ -231,6 +264,15 @@ impl Settings {
         if !d.is_finite() || !(0.0..DEADZONE_LIMIT).contains(&d) {
             return Err(SettingsError::Deadzone(d));
         }
+        self.mapping
+            .touchpad
+            .validate()
+            .map_err(SettingsError::Touchpad)?;
+        if let Some(id) = &self.devices.board {
+            if !crate::board::is_offered(id) {
+                return Err(SettingsError::UnknownBoard(id.clone()));
+            }
+        }
         for (name, value) in &self.esp {
             let key =
                 key_by_name(name).ok_or_else(|| SettingsError::UnknownEspKey(name.clone()))?;
@@ -256,6 +298,7 @@ impl Settings {
             warn.push(format!("mapping.deadzone {d} is outside 0..0.9; using 0"));
             self.mapping.deadzone = 0.0;
         }
+        self.mapping.touchpad.sanitize(&mut warn);
         self.esp.retain(|name, value| match key_by_name(name) {
             None => {
                 warn.push(format!("esp.{name}: unknown ESP32 setting; dropped"));
@@ -273,10 +316,21 @@ impl Settings {
         for (label, field) in [
             ("devices.port", &mut self.devices.port),
             ("devices.pad", &mut self.devices.pad),
+            ("devices.board", &mut self.devices.board),
         ] {
             if field.as_deref().is_some_and(|s| s.trim().is_empty()) {
                 warn.push(format!("{label}: empty; using automatic selection"));
                 *field = None;
+            }
+        }
+        // A board id this app does not offer (a file from a newer version, a board that was removed) cannot be
+        // honoured: the app decides again.
+        if let Some(id) = self.devices.board.clone() {
+            if !crate::board::is_offered(&id) {
+                warn.push(format!(
+                    "devices.board: unknown board '{id}'; using automatic selection"
+                ));
+                self.devices.board = None;
             }
         }
         if self.version > SETTINGS_VERSION {
@@ -328,6 +382,10 @@ impl Settings {
                     &mut warn,
                 ),
                 rumble: take(m, "rumble", "mapping.", d.rumble, &mut warn),
+                touchpad: match section(m, "touchpad", &mut warn) {
+                    Some(t) => touchpad_lenient(t, &mut warn),
+                    None => d.touchpad,
+                },
             };
         }
         if let Some(e) = section(obj, "esp", &mut warn) {
@@ -347,6 +405,7 @@ impl Settings {
                 vidpid: take(d, "vidpid", "devices.", None, &mut warn),
                 format: take(d, "format", "devices.", None, &mut warn),
                 last_port: take(d, "last_port", "devices.", None, &mut warn),
+                board: take(d, "board", "devices.", None, &mut warn),
             };
         }
         if let Some(a) = section(obj, "app", &mut warn) {
@@ -388,8 +447,8 @@ impl Settings {
 }
 
 /// `--set` / `headless --set` argument -> `[(config key, value)]`: `gap=8`, `mode=1`, `gyro=2`,
-/// `sniff=1`, `reset` (or `reset=<n>`, the value is ignored); comma-separated lists are fine too. Port
-/// of `bridge.py parse_set`, with the same error texts; the keys come from the CONFIG table.
+/// `sniff=1`, `reset` (or `reset=<n>`, the value is ignored); comma-separated lists are fine too. The
+/// keys come from the CONFIG table.
 pub fn parse_set(text: &str) -> Result<Vec<(u8, u16)>, String> {
     let mut out = Vec::new();
     for item in text.split(',') {
@@ -432,6 +491,7 @@ pub fn parse_set(text: &str) -> Result<Vec<(u8, u16)>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::touch::CustomPoints;
     use procon_protocol::{CFG_GAP, CFG_GYRO, CFG_MODE, CFG_SNIFF};
     use serde_json::json;
 
@@ -483,11 +543,20 @@ mod tests {
             v,
             json!({
                 "version": 1,
-                "mapping": { "layout": "positional", "deadzone": 0.0, "trigger_threshold": 30, "rumble": true },
+                "mapping": {
+                    "layout": "positional", "deadzone": 0.0, "trigger_threshold": 30, "rumble": true,
+                    "touchpad": {
+                        "mode": "default", "stick": "right", "sensitivity": 1.0, "deadzone": 0.05,
+                        "max_deflection": 1.0, "smoothing_ms": 20, "release_ms": 40,
+                        "combine": "add", "invert_y": false, "click": "capture",
+                        "curve": { "kind": "power", "exponent": 1.5 }
+                    }
+                },
                 "esp": { "gap": 8 },
                 "devices": {
                     "port": null, "pad": null, "vidpid": [0x054C, 0x0CE6], "format": "ds4",
-                    "last_port": { "name": "COM5", "vid": 0x10C4, "pid": 0xEA60, "serial": null }
+                    "last_port": { "name": "COM5", "vid": 0x10C4, "pid": 0xEA60, "serial": null },
+                    "board": null
                 },
                 "app": {
                     "auto_start_bridge": true, "close_to_tray": true,
@@ -677,6 +746,385 @@ mod tests {
             (0.0, 1, None, 1)
         );
         assert!(Settings::default().sanitize().is_empty());
+    }
+
+    // ----------------------------------------------------------------------------- board
+
+    #[test]
+    fn the_board_override_is_automatic_by_default_and_must_name_an_offered_board() {
+        assert_eq!(Settings::default().devices.board, None);
+        let mut s = Settings::default();
+        s.devices.board = Some("esp32-devkit".into());
+        assert!(s.validate().is_ok());
+        s.devices.board = Some("no-such-board".into());
+        assert_eq!(
+            s.validate(),
+            Err(SettingsError::UnknownBoard("no-such-board".into()))
+        );
+        assert!(s
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("unknown board 'no-such-board'"));
+        // the template is not a board
+        s.devices.board = Some("_template".into());
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn a_stored_board_that_is_gone_or_empty_goes_back_to_automatic_with_a_warning() {
+        let (s, w) = Settings::from_json_lenient(r#"{"devices":{"board":"esp32-devkit"}}"#);
+        assert_eq!(s.devices.board.as_deref(), Some("esp32-devkit"));
+        assert!(w.is_empty(), "{w:?}");
+        let (s, w) = Settings::from_json_lenient(r#"{"devices":{"board":"from-the-future"}}"#);
+        assert_eq!(s.devices.board, None);
+        assert!(w.join("\n").contains("devices.board"), "{w:?}");
+        let (s, w) = Settings::from_json_lenient(r#"{"devices":{"board":"  "}}"#);
+        assert_eq!(s.devices.board, None);
+        assert!(w.join("\n").contains("devices.board"), "{w:?}");
+        // an old file without the key is automatic and not a problem
+        let (s, w) = Settings::from_json_lenient(r#"{"devices":{"port":"COM5"}}"#);
+        assert_eq!((s.devices.board, w.len()), (None, 0));
+    }
+
+    // -------------------------------------------------------------------------- touchpad
+
+    fn pad_with(f: impl FnOnce(&mut TouchCfg)) -> Settings {
+        let mut s = Settings::default();
+        f(&mut s.mapping.touchpad);
+        s
+    }
+
+    fn pad_err(f: impl FnOnce(&mut TouchCfg)) -> String {
+        pad_with(f).validate().unwrap_err().to_string()
+    }
+
+    #[test]
+    fn touchpad_defaults_are_the_design_defaults_and_pass_validation() {
+        let t = Settings::default().mapping.touchpad;
+        assert_eq!(t.mode, TouchMode::Default);
+        assert_eq!(t.stick, TargetStick::Right);
+        assert_eq!(
+            (t.sensitivity, t.deadzone, t.max_deflection),
+            (1.0, 0.05, 1.0)
+        );
+        assert_eq!((t.smoothing_ms, t.release_ms), (20, 40));
+        assert_eq!(
+            (t.combine, t.invert_y, t.click),
+            (Combine::Add, false, ClickMode::Capture)
+        );
+        assert_eq!(t.curve, Curve::Power { exponent: 1.5 });
+        assert!(Settings::default().validate().is_ok());
+        assert_eq!(Settings::default().conv_settings().touch, t);
+    }
+
+    #[test]
+    fn touchpad_strict_checks_every_field_with_its_own_sentence() {
+        assert_eq!(
+            pad_err(|t| t.sensitivity = 12.0),
+            "touchpad.sensitivity must be 0.1..10, got 12"
+        );
+        assert_eq!(
+            pad_err(|t| t.sensitivity = 0.05),
+            "touchpad.sensitivity must be 0.1..10, got 0.05"
+        );
+        assert_eq!(
+            pad_err(|t| t.deadzone = 0.6),
+            "touchpad.deadzone must be 0..0.5, got 0.6"
+        );
+        assert_eq!(
+            pad_err(|t| t.deadzone = -0.1),
+            "touchpad.deadzone must be 0..0.5, got -0.1"
+        );
+        assert_eq!(
+            pad_err(|t| t.max_deflection = 0.0),
+            "touchpad.max_deflection must be 0.1..1, got 0"
+        );
+        assert_eq!(
+            pad_err(|t| t.max_deflection = 1.5),
+            "touchpad.max_deflection must be 0.1..1, got 1.5"
+        );
+        assert_eq!(
+            pad_err(|t| t.smoothing_ms = 201),
+            "touchpad.smoothing_ms must be 0..200, got 201"
+        );
+        assert_eq!(
+            pad_err(|t| t.release_ms = 1001),
+            "touchpad.release_ms must be 0..1000, got 1001"
+        );
+        assert_eq!(
+            pad_err(|t| t.curve = Curve::Power { exponent: 6.0 }),
+            "touchpad.curve: power exponent must be 0.2..5, got 6"
+        );
+        assert_eq!(
+            pad_err(|t| t.curve = Curve::SCurve { steepness: 0.5 }),
+            "touchpad.curve: s_curve steepness must be 1..6, got 0.5"
+        );
+    }
+
+    #[test]
+    fn touchpad_range_edges_are_accepted() {
+        for f in [
+            (|t: &mut TouchCfg| t.sensitivity = 0.1) as fn(&mut TouchCfg),
+            |t| t.sensitivity = 10.0,
+            |t| t.deadzone = 0.0,
+            |t| t.deadzone = 0.5,
+            |t| t.max_deflection = 0.1,
+            |t| t.max_deflection = 1.0,
+            |t| t.smoothing_ms = 0,
+            |t| t.smoothing_ms = 200,
+            |t| t.release_ms = 0,
+            |t| t.release_ms = 1000,
+            |t| t.curve = Curve::Power { exponent: 0.2 },
+            |t| t.curve = Curve::Power { exponent: 5.0 },
+            |t| t.curve = Curve::SCurve { steepness: 1.0 },
+            |t| t.curve = Curve::SCurve { steepness: 6.0 },
+            |t| t.curve = Curve::Linear,
+        ] {
+            assert!(pad_with(f).validate().is_ok());
+        }
+    }
+
+    #[test]
+    fn touchpad_strict_refuses_non_finite_numbers() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(pad_with(|t| t.sensitivity = bad).validate().is_err());
+            assert!(pad_with(|t| t.deadzone = bad).validate().is_err());
+            assert!(pad_with(|t| t.max_deflection = bad).validate().is_err());
+            assert!(pad_with(|t| t.curve = Curve::Power { exponent: bad })
+                .validate()
+                .is_err());
+            assert!(pad_with(|t| t.curve = Curve::SCurve { steepness: bad })
+                .validate()
+                .is_err());
+        }
+        assert!(pad_err(|t| t.sensitivity = f64::NAN).contains("NaN"));
+    }
+
+    fn custom(points: &[(f32, f32)]) -> Curve {
+        Curve::Custom {
+            points: CustomPoints::new(points).unwrap(),
+        }
+    }
+
+    #[test]
+    fn touchpad_custom_curve_rules() {
+        let ok = |p: &[(f32, f32)]| pad_with(|t| t.curve = custom(p)).validate();
+        assert!(ok(&[(0.0, 0.0), (1.0, 1.0)]).is_ok());
+        assert!(
+            ok(&[(0.0, 0.2), (1.0, 0.2)]).is_ok(),
+            "flat is non-decreasing"
+        );
+        assert!(ok(&[(0.0, 0.0), (0.2, 0.5), (0.5, 0.5), (0.7, 0.9), (1.0, 1.0)]).is_ok());
+        let eight: Vec<(f32, f32)> = (0..8).map(|i| (i as f32 / 7.0, i as f32 / 7.0)).collect();
+        let mut eight = eight;
+        eight[7] = (1.0, 1.0);
+        assert!(ok(&eight).is_ok());
+        let err = |p: &[(f32, f32)]| ok(p).unwrap_err().to_string();
+        assert_eq!(
+            err(&[(0.1, 0.0), (1.0, 1.0)]),
+            "touchpad.curve: custom points must start at x=0 and end at x=1"
+        );
+        assert_eq!(
+            err(&[(0.0, 0.0), (0.9, 1.0)]),
+            "touchpad.curve: custom points must start at x=0 and end at x=1"
+        );
+        assert_eq!(
+            err(&[(0.0, 0.0)]),
+            "touchpad.curve: custom needs 2..8 points, got 1"
+        );
+        assert_eq!(err(&[]), "touchpad.curve: custom needs 2..8 points, got 0");
+        assert_eq!(
+            err(&[(0.0, 0.0), (0.5, 0.5), (0.5, 0.6), (1.0, 1.0)]),
+            "touchpad.curve: custom point x values must strictly increase"
+        );
+        assert_eq!(
+            err(&[(0.0, 0.0), (0.6, 0.5), (0.5, 0.6), (1.0, 1.0)]),
+            "touchpad.curve: custom point x values must strictly increase"
+        );
+        assert_eq!(
+            err(&[(0.0, 0.0), (0.5, 0.8), (0.7, 0.6), (1.0, 1.0)]),
+            "touchpad.curve: custom point y values must not decrease"
+        );
+        assert_eq!(
+            err(&[(0.0, 0.0), (0.5, 1.2), (1.0, 1.0)]),
+            "touchpad.curve: custom points must be inside 0..1"
+        );
+        assert_eq!(
+            err(&[(0.0, -0.1), (1.0, 1.0)]),
+            "touchpad.curve: custom points must be inside 0..1"
+        );
+        assert_eq!(
+            err(&[(0.0, 0.0), (f32::NAN, 0.5), (1.0, 1.0)]),
+            "touchpad.curve: custom points must be finite numbers"
+        );
+    }
+
+    #[test]
+    fn touchpad_json_round_trip_keeps_every_field() {
+        let mut s = Settings::default();
+        s.mapping.touchpad = TouchCfg {
+            mode: TouchMode::Joystick,
+            stick: TargetStick::Left,
+            sensitivity: 2.5,
+            deadzone: 0.07,
+            max_deflection: 0.8,
+            smoothing_ms: 35,
+            release_ms: 300,
+            combine: Combine::Max,
+            invert_y: true,
+            click: ClickMode::Stick,
+            curve: custom(&[(0.0, 0.0), (0.3, 0.1), (0.6, 0.75), (1.0, 1.0)]),
+        };
+        let v: Value = serde_json::from_str(&s.to_json()).unwrap();
+        assert_eq!(
+            v["mapping"]["touchpad"],
+            json!({
+                "mode": "joystick", "stick": "left", "sensitivity": 2.5, "deadzone": 0.07,
+                "max_deflection": 0.8, "smoothing_ms": 35, "release_ms": 300, "combine": "max",
+                "invert_y": true, "click": "stick",
+                "curve": { "kind": "custom", "points": [[0.0, 0.0], [0.3, 0.1], [0.6, 0.75], [1.0, 1.0]] }
+            })
+        );
+        let (back, warnings) = Settings::from_json_lenient(&s.to_json());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(back, s);
+        assert!(back.validate().is_ok());
+        for curve in [
+            Curve::Linear,
+            Curve::Power { exponent: 0.7 },
+            Curve::SCurve { steepness: 4.5 },
+        ] {
+            s.mapping.touchpad.curve = curve;
+            let (back, w) = Settings::from_json_lenient(&s.to_json());
+            assert!(w.is_empty(), "{w:?}");
+            assert_eq!(back.mapping.touchpad.curve, curve);
+        }
+    }
+
+    #[test]
+    fn touchpad_lenient_load_falls_back_one_field_at_a_time() {
+        let text = r#"{ "mapping": { "touchpad": {
+            "mode": "joystick", "stick": "middle", "sensitivity": 50, "deadzone": 0.2,
+            "max_deflection": 0, "smoothing_ms": 5000, "release_ms": -3, "combine": "max",
+            "invert_y": "yes", "click": "stick", "curve": { "kind": "bezier" }, "future": 1
+        } } }"#;
+        let (s, w) = Settings::from_json_lenient(text);
+        let t = s.mapping.touchpad;
+        let d = TouchCfg::default();
+        let joined = w.join("\n");
+        assert_eq!(
+            t.mode,
+            TouchMode::Joystick,
+            "valid fields next to bad ones survive"
+        );
+        assert_eq!(t.stick, d.stick);
+        assert_eq!(t.sensitivity, d.sensitivity);
+        assert_eq!(t.deadzone, 0.2);
+        assert_eq!(t.max_deflection, d.max_deflection);
+        assert_eq!(t.smoothing_ms, d.smoothing_ms);
+        assert_eq!(t.release_ms, d.release_ms);
+        assert_eq!((t.combine, t.click), (Combine::Max, ClickMode::Stick));
+        assert_eq!(t.invert_y, d.invert_y);
+        assert_eq!(t.curve, d.curve);
+        for needle in [
+            "mapping.touchpad.stick",
+            "mapping.touchpad.sensitivity",
+            "mapping.touchpad.max_deflection",
+            "mapping.touchpad.smoothing_ms",
+            "mapping.touchpad.release_ms",
+            "mapping.touchpad.invert_y",
+            "mapping.touchpad.curve",
+        ] {
+            assert!(joined.contains(needle), "{needle} not in\n{joined}");
+        }
+        assert!(
+            !joined.contains("future"),
+            "unknown fields are dropped silently"
+        );
+        assert!(s.validate().is_ok(), "a loaded file is always valid");
+    }
+
+    #[test]
+    fn touchpad_lenient_load_replaces_a_broken_custom_curve_by_the_default_curve() {
+        for points in [
+            "[[0.1,0],[1,1]]",
+            "[[0,0],[0.5,0.9],[0.7,0.4],[1,1]]",
+            "[[0,0]]",
+            "[[0,0],[0.5,2],[1,1]]",
+            "[[0,0],[1,1],[1,1]]",
+        ] {
+            let text = format!(
+                r#"{{"mapping":{{"touchpad":{{"mode":"joystick","curve":{{"kind":"custom","points":{points}}}}}}}}}"#
+            );
+            let (s, w) = Settings::from_json_lenient(&text);
+            assert_eq!(s.mapping.touchpad.curve, Curve::default(), "{points}");
+            assert_eq!(s.mapping.touchpad.mode, TouchMode::Joystick);
+            assert!(
+                w.iter().any(|m| m.contains("mapping.touchpad.curve")),
+                "{points}: {w:?}"
+            );
+            assert!(s.validate().is_ok());
+        }
+        // nine points do not even parse
+        let nine = ["[0,0]"; 9].join(",");
+        let text = format!(
+            r#"{{"mapping":{{"touchpad":{{"curve":{{"kind":"custom","points":[{nine}]}}}}}}}}"#
+        );
+        let (s, w) = Settings::from_json_lenient(&text);
+        assert_eq!(s.mapping.touchpad.curve, Curve::default());
+        assert_eq!(w.len(), 1, "{w:?}");
+    }
+
+    #[test]
+    fn touchpad_lenient_load_fixes_out_of_range_numbers_and_keeps_the_rest() {
+        let text = r#"{ "mapping": { "touchpad": {
+            "sensitivity": 11, "deadzone": 0.51, "max_deflection": 1.01,
+            "smoothing_ms": 201, "release_ms": 1001, "curve": { "kind": "power", "exponent": 9 }
+        } } }"#;
+        let (s, w) = Settings::from_json_lenient(text);
+        assert_eq!(s.mapping.touchpad, TouchCfg::default());
+        assert_eq!(w.len(), 6, "{w:?}");
+        assert!(w[0].contains("mapping.touchpad.sensitivity 11 is outside 0.1..10; using 1"));
+        // a bare touchpad section of the wrong type is ignored with one warning
+        let (s, w) = Settings::from_json_lenient(r#"{"mapping":{"touchpad":5}}"#);
+        assert_eq!(s, Settings::default());
+        assert_eq!(w.len(), 1, "{w:?}");
+    }
+
+    #[test]
+    fn touchpad_a_file_without_the_section_loads_the_default_and_unknown_kinds_stay_default() {
+        let (s, w) = Settings::from_json_lenient(r#"{"mapping":{"layout":"label"}}"#);
+        assert_eq!(s.mapping.touchpad, TouchCfg::default());
+        assert!(w.is_empty(), "{w:?}");
+        let (s, w) = Settings::from_json_lenient(r#"{"mapping":{"touchpad":{}}}"#);
+        assert_eq!(s.mapping.touchpad, TouchCfg::default());
+        assert!(w.is_empty(), "{w:?}");
+    }
+
+    #[test]
+    fn touchpad_sanitize_reports_each_fix_and_leaves_valid_settings_alone() {
+        let mut s = Settings::default();
+        assert!(s.sanitize().is_empty());
+        s.mapping.touchpad.sensitivity = f64::NAN;
+        s.mapping.touchpad.curve = custom(&[(0.0, 0.0), (0.5, 0.5)]);
+        assert!(s.validate().is_err());
+        let w = s.sanitize();
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert_eq!(s.mapping.touchpad, TouchCfg::default());
+        assert!(s.validate().is_ok());
+    }
+
+    #[test]
+    fn touchpad_strict_deserialisation_of_a_ui_change_matches_validate() {
+        // What the shell does with a `set_settings` payload: parse, then validate.
+        let mut v = serde_json::to_value(Settings::default()).unwrap();
+        v["mapping"]["touchpad"]["sensitivity"] = json!(12);
+        let s: Settings = serde_json::from_value(v).unwrap();
+        assert_eq!(
+            s.validate().unwrap_err().to_string(),
+            "touchpad.sensitivity must be 0.1..10, got 12"
+        );
     }
 
     // ------------------------------------------------------------------- --set parsing

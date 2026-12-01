@@ -5,7 +5,7 @@ export type PadButton =
   | "l1" | "r1" | "l2" | "r2"
   | "create" | "options" | "l3" | "r3" | "ps" | "touchpad";
 
-/** Bit positions of `LiveFrame.ps.buttons`, in the order of `PadState` (pc/parsers.py). The d-pad is `hat`, not a bit. */
+/** Bit positions of `LiveFrame.ps.buttons`, in the order of `PadState` (the Python reference's parsers.py). The d-pad is `hat`, not a bit. */
 export const PS_BIT: Record<PadButton, number> = {
   square: 0, cross: 1, circle: 2, triangle: 3,
   l1: 4, r1: 5, l2: 6, r2: 7,
@@ -20,7 +20,7 @@ export function buttonMask(...down: PadButton[]): number {
 
 export type Layout = "positional" | "label";
 
-/** What the Switch sees for a PlayStation button (pc/convert.py `map_buttons`): positional keeps the physical place. */
+/** What the Switch sees for a PlayStation button (the Python reference's convert.py `map_buttons`): positional keeps the physical place. */
 export function switchLabel(b: PadButton, layout: Layout): string {
   switch (b) {
     case "cross": return layout === "label" ? "A" : "B";
@@ -49,7 +49,7 @@ export function hatDirections(hat: number): Direction[] {
   return table[hat];
 }
 
-/** A PlayStation stick byte (0..255, 128 centre) as -1..1, exact at 0, 128 and 255 (pc/convert.py `_axis`). */
+/** A PlayStation stick byte (0..255, 128 centre) as -1..1, exact at 0, 128 and 255 (the Python reference's convert.py `_axis`). */
 export const axisUnit = (v: number): number => (v >= 128 ? (v - 128) / 127 : (v - 128) / 128);
 
 /** The stick as a point of the unit circle with y up, the corner of the square range clamped to the circle. */

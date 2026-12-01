@@ -1,6 +1,16 @@
-//! Builders for synthetic HID reports used by the tests. Port of `pc/tests/reports.py`; struct update
-//! syntax stands in for the Python keyword arguments:
+//! Builders for synthetic HID reports used by the tests. Struct update
+//! syntax sets the fields a test cares about:
 //! `DsReport { lx: 0, b0: 0x28, ..Default::default() }.build()`.
+
+use crate::parse::TouchPoint;
+
+/// Two finger-up points (the default of the builders).
+pub const NO_TOUCH: [TouchPoint; 2] = [TouchPoint {
+    active: false,
+    id: 0,
+    x: 0,
+    y: 0,
+}; 2];
 
 /// A DualSense input report (USB 0x01, 64 bytes; Bluetooth 0x31, 78 bytes).
 #[derive(Debug, Clone)]
@@ -19,6 +29,10 @@ pub struct DsReport {
     pub bt: bool,
     /// Sensor timestamp, 1/3 us ticks.
     pub ts: u32,
+    /// The two touch points.
+    pub touch: [TouchPoint; 2],
+    /// Write the touch block one byte early (common +31, the SCUF in PS mode) instead of +32.
+    pub touch_early: bool,
 }
 
 impl Default for DsReport {
@@ -37,7 +51,15 @@ impl Default for DsReport {
             accel: [0; 3],
             bt: false,
             ts: 0,
+            touch: NO_TOUCH,
+            touch_early: false,
         }
+    }
+}
+
+fn put_touch(r: &mut [u8], at: usize, points: [TouchPoint; 2]) {
+    for (i, p) in points.iter().enumerate() {
+        r[at + 4 * i..at + 4 * i + 4].copy_from_slice(&p.to_bytes());
     }
 }
 
@@ -57,6 +79,11 @@ impl DsReport {
         put_i16s(&mut r, base + 15, self.gyro);
         put_i16s(&mut r, base + 21, self.accel);
         r[base + 27..base + 31].copy_from_slice(&self.ts.to_le_bytes());
+        put_touch(
+            &mut r,
+            base + if self.touch_early { 31 } else { 32 },
+            self.touch,
+        );
         r
     }
 }
@@ -78,6 +105,11 @@ pub struct Ds4Report {
     pub bt: bool,
     /// Sensor timestamp, 16/3 us ticks (low 16 bits used).
     pub ts: u32,
+    /// The touch reports in order, oldest first (each holds two points). The report count byte is
+    /// their number unless `touch_num` says otherwise; only as many as fit are written (3 USB, 4 BT).
+    pub touch: Vec<[TouchPoint; 2]>,
+    /// The touch report count byte as the pad would send it (`None` = `touch.len()`).
+    pub touch_num: Option<u8>,
 }
 
 impl Default for Ds4Report {
@@ -97,6 +129,8 @@ impl Default for Ds4Report {
             accel: d.accel,
             bt: d.bt,
             ts: d.ts,
+            touch: Vec::new(),
+            touch_num: None,
         }
     }
 }
@@ -113,6 +147,13 @@ impl Ds4Report {
         r[base + 9..base + 11].copy_from_slice(&(self.ts as u16).to_le_bytes());
         put_i16s(&mut r, base + 12, self.gyro);
         put_i16s(&mut r, base + 18, self.accel);
+        r[base + 32] = self.touch_num.unwrap_or(self.touch.len() as u8);
+        let room = if self.bt { 4 } else { 3 };
+        for (k, pair) in self.touch.iter().take(room).enumerate() {
+            let at = base + 33 + 9 * k;
+            r[at] = k as u8; // the touch report's own time stamp
+            put_touch(&mut r, at + 1, *pair);
+        }
         r
     }
 }

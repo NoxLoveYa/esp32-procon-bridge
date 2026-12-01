@@ -1,4 +1,5 @@
 import type { BridgeState, ConfigKeyDef, Settings } from "../api";
+import { validateTouchSetting } from "./touchForm";
 
 /**
  * What the Settings section needs that has no React in it: turning typed text into a number, checking a value against the fixed
@@ -55,6 +56,8 @@ export function rangeText(def: ConfigKeyDef): string {
  * `esp.<name>` set to `undefined` is "back to the firmware default" and is always fine for a known key.
  */
 export function validateSetting(path: string, value: unknown, schema: readonly ConfigKeyDef[]): string | null {
+  // the touchpad's ranges and sentences are Rust's (`ui/touchForm.ts`)
+  if (path === "mapping.touchpad" || path.startsWith("mapping.touchpad.")) return validateTouchSetting(path, value);
   switch (path) {
     case "mapping.layout":
       return value === "positional" || value === "label" ? null : "The layout must be positional or label.";

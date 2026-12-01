@@ -261,6 +261,9 @@ impl SupervisorEnds {
     }
 
     /// Queue a control message and wake the input thread. `Err` returns it when the 64-slot ring is full.
+    /// (`InputCtl` is `Copy` and carries the touchpad settings, a few hundred bytes: boxing it would make
+    /// the input thread free memory.)
+    #[allow(clippy::result_large_err)]
     pub fn send(&mut self, ctl: InputCtl) -> Result<(), InputCtl> {
         match self.ctl.push(ctl) {
             Ok(()) => {

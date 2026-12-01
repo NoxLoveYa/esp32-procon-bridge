@@ -21,14 +21,18 @@ use bridge_core::io::{
     ByteReader, Clock, FrameWriter, Handoff, HidPort, InputCtl, LinkLost, LinkShared,
     MonotonicClock, PadLost, PadSetup, RxEvent,
 };
-use bridge_core::parse::{parse_calibration, Format};
+use bridge_core::parse::{parse_calibration, parse_dualsense, Format, TouchPoint};
 use bridge_core::pump::spawn_input;
 use bridge_core::rx::spawn_rx;
 use bridge_core::sys::PriorityPref;
 use bridge_core::telemetry::{input_channel, PumpEvent};
+use bridge_core::testkit::fake_serial::FakeInfo;
 use bridge_core::testkit::{CalReport, DsReport};
-use bridge_core::ConvSettings;
-use procon_protocol::{encode_frame_vec, T_LOG, T_PONG, T_RUMBLE, T_STATS, T_STATUS};
+use bridge_core::touch::{
+    ClickMode, Combine, Curve, CustomPoints, TargetStick, TouchCfg, TouchMode,
+};
+use bridge_core::{ConvSettings, Converter};
+use procon_protocol::{encode_frame_vec, T_INFO, T_LOG, T_PONG, T_RUMBLE, T_STATS, T_STATUS};
 
 static ALLOCS: AtomicUsize = AtomicUsize::new(0);
 
@@ -102,6 +106,29 @@ struct FakePad {
     n: usize,
     done: Arc<AtomicBool>,
     rumble_writes: Arc<AtomicUsize>,
+    /// Write a moving finger (and now and then two, and none) into the touch block of every report.
+    touch: bool,
+}
+
+/// The touch block of report `i` (DualSense USB, data[33..41]): a finger circling the pad, a second one
+/// in some stretches, both lifted in others, a new touch id every 700 reports.
+fn put_touch(buf: &mut [u8], i: usize) {
+    let phase = i % 700;
+    let a = i as f64 * 0.05;
+    let p0 = TouchPoint {
+        active: phase < 600,
+        id: ((i / 700) % 100) as u8,
+        x: (960.0 + 800.0 * a.cos()) as u16,
+        y: (540.0 + 450.0 * a.sin()) as u16,
+    };
+    let p1 = TouchPoint {
+        active: phase % 200 < 80 && phase < 600,
+        id: 100 + ((i / 700) % 20) as u8,
+        x: (1700 - phase * 2) as u16,
+        y: (100 + phase) as u16,
+    };
+    buf[33..37].copy_from_slice(&p0.to_bytes());
+    buf[37..41].copy_from_slice(&p1.to_bytes());
 }
 
 impl HidPort for FakePad {
@@ -119,6 +146,9 @@ impl HidPort for FakePad {
         buf[..64].copy_from_slice(report);
         let ts = (i as u32).wrapping_mul(12_000); // 4 ms in 1/3 us ticks
         buf[28..32].copy_from_slice(&ts.to_le_bytes());
+        if self.touch {
+            put_touch(buf, i);
+        }
         self.clock.advance(0.004);
         // The ESP32 "talks" and changes the motors now and then, so rumble writes are in the window.
         self.link.set_last_rx(self.clock.now());
@@ -178,6 +208,80 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 #[test]
 fn pump_makes_0_allocations_after_warm_up() {
+    pump_run(ConvSettings::default(), false);
+}
+
+/// Joystick mode on the target stick with a custom curve, a moving finger in every report: the touch
+/// maths (clock, velocity, smoothing, curve, combine, click, stale guard) allocates nothing either.
+#[test]
+fn joystick_mode_does_not_allocate() {
+    let touch = TouchCfg {
+        mode: TouchMode::Joystick,
+        stick: TargetStick::Left,
+        curve: Curve::Custom {
+            points: CustomPoints::new(&[(0.0, 0.0), (0.2, 0.05), (0.6, 0.5), (1.0, 1.0)]).unwrap(),
+        },
+        sensitivity: 3.0,
+        combine: Combine::Max,
+        click: ClickMode::Stick,
+        ..TouchCfg::default()
+    };
+    let conv = ConvSettings {
+        touch,
+        ..ConvSettings::default()
+    };
+    // the settings of the other combine mode and curves arrive live, through the control ring, too
+    let live = [
+        TouchCfg {
+            combine: Combine::Add,
+            curve: Curve::SCurve { steepness: 3.0 },
+            ..touch
+        },
+        TouchCfg {
+            curve: Curve::Power { exponent: 1.5 },
+            invert_y: true,
+            ..touch
+        },
+        touch,
+    ];
+    let changes = live.map(|t| ConvSettings { touch: t, ..conv });
+
+    // The test data does exercise the touch path: the same reports through a converter on its own give
+    // a touch contribution in a good share of them (the pump's stick bytes also carry the physical
+    // stick, so they cannot tell).
+    let mut probe = Converter::from_settings(
+        &parse_calibration(&CalReport::default().build(), false),
+        &conv,
+    );
+    let reports = variants();
+    let (mut moving, mut total) = (0, 0);
+    for i in 0..WARMUP + MEASURED {
+        let mut r = reports[i % reports.len()];
+        let ts = (i as u32).wrapping_mul(12_000);
+        r[28..32].copy_from_slice(&ts.to_le_bytes());
+        put_touch(&mut r, i);
+        let st = parse_dualsense(&r).unwrap();
+        let t = 1000.0 + 0.004 * i as f64;
+        probe.update(&st, t);
+        total += 1;
+        if probe.touch_live(t).is_some_and(|l| l.out != [0.0, 0.0]) {
+            moving += 1;
+        }
+    }
+    assert!(
+        moving * 3 > total,
+        "the touch stick is away from center in only {moving} of {total} reports"
+    );
+
+    pump_run_with(conv, true, &changes);
+}
+
+fn pump_run(conv: ConvSettings, touch: bool) {
+    pump_run_with(conv, touch, &[]);
+}
+
+/// The pump test: `conv` at start, `changes` sent one by one while it runs.
+fn pump_run_with(conv: ConvSettings, touch: bool, changes: &[ConvSettings]) {
     let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     ALLOCS.store(0, Ordering::SeqCst);
     // The harness works: a counted thread sees its own allocations.
@@ -202,6 +306,7 @@ fn pump_makes_0_allocations_after_warm_up() {
         n: 0,
         done: Arc::clone(&done),
         rumble_writes: Arc::clone(&rumble_writes),
+        touch,
     };
     let setup = PadSetup {
         format: Format::DualSense,
@@ -211,7 +316,7 @@ fn pump_makes_0_allocations_after_warm_up() {
         // a calibrated pad: the float path of the IMU conversion runs with real scales
         calibration: parse_calibration(&CalReport::default().build(), false),
         has_motors: true,
-        conv: ConvSettings::default(),
+        conv,
     };
 
     let (ends, mut sup) = input_channel();
@@ -228,11 +333,17 @@ fn pump_makes_0_allocations_after_warm_up() {
     assert!(sup.hand_off(Handoff::Pad(Box::new(pad), setup)).is_ok());
 
     let start = Instant::now();
+    let mut tick = 0usize;
     while !done.load(Ordering::Acquire) {
         assert!(
             start.elapsed() < Duration::from_secs(60),
             "the pump did not finish"
         );
+        // new settings arrive live (the pump applies them on its own thread, counted)
+        if let Some(c) = changes.get(tick % 4).filter(|_| tick.is_multiple_of(3)) {
+            let _ = sup.send(InputCtl::Conv(*c));
+        }
+        tick += 1;
         // the supervisor side drains like its 30 Hz tick does (not counted: another thread)
         sup.drain_samples(|_| {});
         sup.drain_events(|_| {});
@@ -295,6 +406,17 @@ fn rx_unit() -> Vec<u8> {
     v.extend(encode_frame_vec(T_LOG, b"cfg 0x02 rejected").unwrap());
     v.extend(encode_frame_vec(T_LOG, b"procon-bridge 0.2.0 boot, reset reason 1").unwrap());
     v.extend(encode_frame_vec(T_LOG, b"bt: connected").unwrap());
+    // INFO (protocol revision 2): the C and the Rust firmware, a first boot (all-zero BD address), and one
+    // that does not parse
+    v.extend(FakeInfo::c_030().frame());
+    v.extend(
+        FakeInfo {
+            bd_addr: [0; 6],
+            ..FakeInfo::rust_040()
+        }
+        .frame(),
+    );
+    v.extend(encode_frame_vec(T_INFO, &[1, 1, 0]).unwrap());
     v.extend(b"ESP-ROM:esp32-2018 boot text\r\n\xA5\xA5\x5A"); // garbage and a lone sync byte
     let mut bad = encode_frame_vec(T_STATUS, &[3, 0]).unwrap();
     *bad.last_mut().unwrap() ^= 0xFF; // bad CRC
@@ -368,6 +490,7 @@ fn rx_makes_0_allocations_after_warm_up() {
 
     // the supervisor side drains like its tick does (another thread: not counted)
     let (mut rtt, mut status, mut stats, mut bad_len, mut log, mut boot) = (0, 0, 0, 0, 0, 0);
+    let (mut info, mut bad_info) = (0, 0);
     let start = Instant::now();
     while !done.load(Ordering::Acquire) {
         assert!(
@@ -382,6 +505,11 @@ fn rx_makes_0_allocations_after_warm_up() {
                 RxEvent::BadStatsLen(_) => bad_len += 1,
                 RxEvent::Log { .. } => log += 1,
                 RxEvent::Boot { .. } => boot += 1,
+                RxEvent::Info(i) => {
+                    info += 1;
+                    assert_eq!(i.board_id(), "esp32-devkit", "the strings are read back");
+                }
+                RxEvent::BadInfo(_) => bad_info += 1,
                 RxEvent::Rumble(_) => {}
             }
         }
@@ -393,7 +521,8 @@ fn rx_makes_0_allocations_after_warm_up() {
     assert!(!shared.has_error());
     println!(
         "{allocations} allocations after warm-up ({RX_WARMUP} reads), over {RX_MEASURED} reads \
-         (events seen: {rtt} rtt, {status} status, {stats} stats, {bad_len} bad-len stats, {log} log, {boot} boot)"
+         (events seen: {rtt} rtt, {status} status, {stats} stats, {bad_len} bad-len stats, {log} log, \
+         {boot} boot, {info} info, {bad_info} bad info)"
     );
     for (name, n) in [
         ("rtt", rtt),
@@ -402,6 +531,8 @@ fn rx_makes_0_allocations_after_warm_up() {
         ("bad-length stats", bad_len),
         ("log", log),
         ("boot", boot),
+        ("info", info),
+        ("bad info", bad_info),
     ] {
         assert!(n > 0, "the stream never produced a {name} event");
     }

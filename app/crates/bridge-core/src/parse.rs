@@ -1,4 +1,4 @@
-//! HID report parsers for DualSense / DualSense Edge and DualShock 4 layouts. Port of `pc/parsers.py`.
+//! HID report parsers for DualSense / DualSense Edge and DualShock 4 layouts.
 //!
 //! Offsets follow Linux `drivers/hid/hid-playstation.c` and were cross-checked against SDL's hidapi
 //! PS4/PS5 drivers. `data` is what hidapi returns: report ID first.
@@ -75,6 +75,75 @@ pub fn known_format(vid: u16, pid: u16) -> Option<Format> {
         .map(|(_, f)| *f)
 }
 
+/// Where a pad puts its touch data inside the input report (design section 6.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TouchLayout {
+    /// DualSense / Edge: two 4-byte points at common block +32.
+    DualSense,
+    /// SCUF in PS mode: the same two points one byte early, at common block +31.
+    DualSenseEarly,
+    /// DualShock 4: a count at common +32, then 9-byte touch reports (timestamp, two points).
+    Ds4,
+    /// The device has no touch data (or it is not known): `touch_valid` stays false.
+    None,
+}
+
+impl TouchLayout {
+    /// The layout of an unknown device that is parsed as `fmt`.
+    pub const fn standard(fmt: Format) -> TouchLayout {
+        match fmt {
+            Format::DualSense => TouchLayout::DualSense,
+            Format::Ds4 => TouchLayout::Ds4,
+        }
+    }
+}
+
+/// Per-device touch quirks: the pads whose touch block is not where the standard layout of their
+/// [`Format`] puts it. `verified` = seen on the real device. Every VID:PID here is also in
+/// [`KNOWN_DEVICES`] (a test checks it).
+pub const TOUCH_QUIRKS: &[((u16, u16), TouchLayout, bool)] = &[
+    // Scuf Omega receiver, PS5 mode. Third-party analysis of the PID 3A27 PS mode puts the touch block
+    // one byte early; an idle 3A29 report decodes in range only at +31 (inactive point 0: id 2, x 907,
+    // y 376; point 1 all ones). Not verified with a finger on the pad yet (design H21).
+    ((0x1B1C, 0x3A29), TouchLayout::DualSenseEarly, false),
+];
+
+/// What the app knows about one device: how to parse it and where its touch block is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceInfo {
+    pub format: Format,
+    pub touch: TouchLayout,
+    /// The touch layout was confirmed on the real device (the Linux driver's layouts count as confirmed).
+    pub touch_verified: bool,
+}
+
+/// Format and touch layout of a known VID:PID.
+pub fn device_info(vid: u16, pid: u16) -> Option<DeviceInfo> {
+    let format = known_format(vid, pid)?;
+    Some(
+        match TOUCH_QUIRKS.iter().find(|(id, _, _)| *id == (vid, pid)) {
+            Some((_, touch, verified)) => DeviceInfo {
+                format,
+                touch: *touch,
+                touch_verified: *verified,
+            },
+            None => DeviceInfo {
+                format,
+                touch: TouchLayout::standard(format),
+                touch_verified: true,
+            },
+        },
+    )
+}
+
+/// The touch layout to parse a pad with: its quirk, else the standard layout of `fmt` (an unknown device
+/// forced to a format).
+pub fn touch_layout_for(vid: u16, pid: u16, fmt: Format) -> TouchLayout {
+    device_info(vid, pid)
+        .filter(|d| d.format == fmt)
+        .map_or(TouchLayout::standard(fmt), |d| d.touch)
+}
+
 /// The device has no rumble motors.
 pub fn is_no_rumble(vid: u16, pid: u16) -> bool {
     NO_RUMBLE.contains(&(vid, pid))
@@ -99,6 +168,45 @@ pub const DS_TS_UNIT: f64 = 1e-6 / 3.0;
 pub const DS_TS_WRAP: u64 = 1 << 32;
 pub const DS4_TS_UNIT: f64 = 16e-6 / 3.0;
 pub const DS4_TS_WRAP: u64 = 1 << 16;
+
+/// Touchpad width and height in pad units (DualSense 1920 x 1080, DualShock 4 1920 x 942).
+pub const TOUCH_WIDTH: u16 = 1920;
+pub const DS_TOUCH_HEIGHT: u16 = 1080;
+pub const DS4_TOUCH_HEIGHT: u16 = 942;
+
+/// One finger on the touchpad. Inactive points keep stale coordinates; `id` counts touches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TouchPoint {
+    pub active: bool,
+    /// 7-bit touch id: a new touch gets a new id.
+    pub id: u8,
+    /// 0..4095 on the wire, 0..1919 on the pad.
+    pub x: u16,
+    pub y: u16,
+}
+
+impl TouchPoint {
+    /// Decode the 4 bytes `contact, x_lo, x_hi:4|y_lo:4, y_hi` (`DS_TOUCH_POINT_*` in hid-playstation.c).
+    pub fn from_bytes(b: [u8; 4]) -> TouchPoint {
+        TouchPoint {
+            active: b[0] & 0x80 == 0,
+            id: b[0] & 0x7F,
+            x: u16::from(b[1]) | u16::from(b[2] & 0x0F) << 8,
+            y: u16::from(b[2] >> 4) | u16::from(b[3]) << 4,
+        }
+    }
+
+    /// Inverse of [`TouchPoint::from_bytes`] (x and y are cut to 12 bits).
+    pub fn to_bytes(self) -> [u8; 4] {
+        let (x, y) = (self.x & 0x0FFF, self.y & 0x0FFF);
+        [
+            (self.id & 0x7F) | if self.active { 0 } else { 0x80 },
+            x as u8,
+            (x >> 8) as u8 | ((y & 0x0F) as u8) << 4,
+            (y >> 4) as u8,
+        ]
+    }
+}
 
 /// One parsed pad report. `Copy`: it travels through the live-state triple buffer.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -136,6 +244,11 @@ pub struct PadState {
     pub ts_unit: f64,
     /// Wrap modulus of the timestamp counter.
     pub ts_wrap: u64,
+    /// The two touch points of the report (the newest touch report on a DualShock 4).
+    pub touch: [TouchPoint; 2],
+    /// The report carried a touch sample. False for a short report, a DualShock 4 report with no touch
+    /// report in it, or a device without touch data: the previous touch output is held.
+    pub touch_valid: bool,
 }
 
 impl Default for PadState {
@@ -167,6 +280,8 @@ impl Default for PadState {
             timestamp: None,
             ts_unit: 0.0,
             ts_wrap: 0,
+            touch: [TouchPoint::default(); 2],
+            touch_valid: false,
         }
     }
 }
@@ -303,7 +418,26 @@ fn state(c: Common) -> PadState {
         timestamp: c.timestamp,
         ts_unit: c.ts_unit,
         ts_wrap: c.ts_wrap,
+        touch: [TouchPoint::default(); 2],
+        touch_valid: false,
     }
+}
+
+/// The two points at `data[at..at + 8]`, `None` when the report is too short.
+fn touch_pair(data: &[u8], at: usize) -> Option<[TouchPoint; 2]> {
+    let b = data.get(at..at + 8)?;
+    Some([
+        TouchPoint::from_bytes([b[0], b[1], b[2], b[3]]),
+        TouchPoint::from_bytes([b[4], b[5], b[6], b[7]]),
+    ])
+}
+
+fn with_touch(mut st: PadState, pair: Option<[TouchPoint; 2]>) -> PadState {
+    if let Some(p) = pair {
+        st.touch = p;
+        st.touch_valid = true;
+    }
+    st
 }
 
 fn i16s(data: &[u8], at: usize) -> [i16; 3] {
@@ -311,8 +445,15 @@ fn i16s(data: &[u8], at: usize) -> [i16; 3] {
     [v(0), v(1), v(2)]
 }
 
-/// A DualSense report (USB 0x01, Bluetooth 0x31). `None` for another ID or a short report.
+/// A DualSense report (USB 0x01, Bluetooth 0x31). `None` for another ID or a short report. Touch is
+/// read with the standard DualSense layout.
 pub fn parse_dualsense(data: &[u8]) -> Option<PadState> {
+    parse_dualsense_with(data, TouchLayout::DualSense)
+}
+
+/// [`parse_dualsense`] with the touch layout of the device (`DualSenseEarly` puts the points at common
+/// +31, `None` and any DualShock 4 layout leave `touch_valid` false).
+pub fn parse_dualsense_with(data: &[u8], touch: TouchLayout) -> Option<PadState> {
     let base = match *data.first()? {
         DS_USB_ID => 1,
         DS_BT_ID => 2,
@@ -325,24 +466,37 @@ pub fn parse_dualsense(data: &[u8]) -> Option<PadState> {
         let i = base + 27;
         u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]])
     });
-    Some(state(Common {
-        sticks: [data[base], data[base + 1], data[base + 2], data[base + 3]],
-        l2: data[base + 4],
-        r2: data[base + 5],
-        b0: data[base + 7],
-        b1: data[base + 8],
-        b2: data[base + 9],
-        gyro: i16s(data, base + 15),
-        accel: i16s(data, base + 21),
-        timestamp,
-        ts_unit: DS_TS_UNIT,
-        ts_wrap: DS_TS_WRAP,
-    }))
+    let pair = match touch {
+        TouchLayout::DualSense => touch_pair(data, base + 32),
+        TouchLayout::DualSenseEarly => touch_pair(data, base + 31),
+        TouchLayout::Ds4 | TouchLayout::None => None,
+    };
+    Some(with_touch(
+        state(Common {
+            sticks: [data[base], data[base + 1], data[base + 2], data[base + 3]],
+            l2: data[base + 4],
+            r2: data[base + 5],
+            b0: data[base + 7],
+            b1: data[base + 8],
+            b2: data[base + 9],
+            gyro: i16s(data, base + 15),
+            accel: i16s(data, base + 21),
+            timestamp,
+            ts_unit: DS_TS_UNIT,
+            ts_wrap: DS_TS_WRAP,
+        }),
+        pair,
+    ))
 }
 
 /// A DualShock 4 report (USB 0x01, Bluetooth 0x11). `None` for another ID or a short report (this
-/// includes the 10-byte BT "minimal" 0x01 report).
+/// includes the 10-byte BT "minimal" 0x01 report). Touch is read with the DualShock 4 layout.
 pub fn parse_ds4(data: &[u8]) -> Option<PadState> {
+    parse_ds4_with(data, TouchLayout::Ds4)
+}
+
+/// [`parse_ds4`] with the touch layout of the device (anything but `Ds4` leaves `touch_valid` false).
+pub fn parse_ds4_with(data: &[u8], touch: TouchLayout) -> Option<PadState> {
     let base = match *data.first()? {
         DS4_USB_ID => 1,
         DS4_BT_ID => 3,
@@ -352,26 +506,52 @@ pub fn parse_ds4(data: &[u8]) -> Option<PadState> {
         return None;
     }
     let ts = u16::from_le_bytes([data[base + 9], data[base + 10]]);
-    Some(state(Common {
-        sticks: [data[base], data[base + 1], data[base + 2], data[base + 3]],
-        l2: data[base + 7],
-        r2: data[base + 8],
-        b0: data[base + 4],
-        b1: data[base + 5],
-        b2: data[base + 6],
-        gyro: i16s(data, base + 12),
-        accel: i16s(data, base + 18),
-        timestamp: Some(u32::from(ts)),
-        ts_unit: DS4_TS_UNIT,
-        ts_wrap: DS4_TS_WRAP,
-    }))
+    let pair = match touch {
+        TouchLayout::Ds4 => ds4_touch(data, base),
+        _ => None,
+    };
+    Some(with_touch(
+        state(Common {
+            sticks: [data[base], data[base + 1], data[base + 2], data[base + 3]],
+            l2: data[base + 7],
+            r2: data[base + 8],
+            b0: data[base + 4],
+            b1: data[base + 5],
+            b2: data[base + 6],
+            gyro: i16s(data, base + 12),
+            accel: i16s(data, base + 18),
+            timestamp: Some(u32::from(ts)),
+            ts_unit: DS4_TS_UNIT,
+            ts_wrap: DS4_TS_WRAP,
+        }),
+        pair,
+    ))
 }
 
-/// Parse with the layout's parser.
+/// The newest DualShock 4 touch report: `data[base + 32]` counts them (at most 3 on USB, 4 on Bluetooth,
+/// and only those that fit in the report), report k starts at `base + 33 + 9k` with a timestamp byte and
+/// two points. `None` when the count is 0 or the report holds none.
+fn ds4_touch(data: &[u8], base: usize) -> Option<[TouchPoint; 2]> {
+    let max = if base == 1 { 3 } else { 4 };
+    let n = usize::from(*data.get(base + 32)?).min(max);
+    let n = (0..=n)
+        .rev()
+        .find(|k| base + 33 + 9 * k <= data.len())
+        .unwrap_or(0);
+    let k = n.checked_sub(1)?;
+    touch_pair(data, base + 33 + 9 * k + 1)
+}
+
+/// Parse with the layout's parser and its standard touch layout.
 pub fn parse_report(fmt: Format, data: &[u8]) -> Option<PadState> {
+    parse_report_with(fmt, TouchLayout::standard(fmt), data)
+}
+
+/// Parse with the layout's parser and the device's touch layout (see [`touch_layout_for`]).
+pub fn parse_report_with(fmt: Format, touch: TouchLayout, data: &[u8]) -> Option<PadState> {
     match fmt {
-        Format::DualSense => parse_dualsense(data),
-        Format::Ds4 => parse_ds4(data),
+        Format::DualSense => parse_dualsense_with(data, touch),
+        Format::Ds4 => parse_ds4_with(data, touch),
     }
 }
 
@@ -698,6 +878,264 @@ mod tests {
         assert!(!is_no_rumble(0x054C, 0x0CE6));
         assert_eq!(known_format(SCUF_PC_MODE.0, SCUF_PC_MODE.1), None);
         assert_eq!(known_format(0x054C, 0x09CC), Some(Format::Ds4));
+    }
+
+    // --------------------------------------------------------------------------------- touch
+
+    fn tp(active: bool, id: u8, x: u16, y: u16) -> TouchPoint {
+        TouchPoint { active, id, x, y }
+    }
+
+    #[test]
+    fn touch_point_bits_are_decoded_like_hid_playstation() {
+        // contact: bit 7 set = no finger, low 7 bits = id; x = x_lo | (b2 & 0xF) << 8; y = b2 >> 4 | y_hi << 4
+        assert_eq!(
+            TouchPoint::from_bytes([0x05, 0x34, 0x52, 0x12]),
+            tp(true, 5, 0x234, 0x125)
+        );
+        assert_eq!(
+            TouchPoint::from_bytes([0x85, 0x34, 0x52, 0x12]),
+            tp(false, 5, 0x234, 0x125)
+        );
+        assert_eq!(TouchPoint::from_bytes([0x7F, 0, 0, 0]), tp(true, 127, 0, 0));
+        assert_eq!(TouchPoint::from_bytes([0x80, 0, 0, 0]), tp(false, 0, 0, 0));
+        // the pad's range: x 0..1919, y 0..1079 survive the round trip, and so do the 12-bit extremes
+        for (x, y) in [
+            (0, 0),
+            (1919, 1079),
+            (1, 1),
+            (960, 540),
+            (4095, 4095),
+            (255, 256),
+        ] {
+            for (active, id) in [(true, 0), (true, 127), (false, 3)] {
+                let p = tp(active, id, x, y);
+                assert_eq!(TouchPoint::from_bytes(p.to_bytes()), p);
+            }
+        }
+        // 1919 = 0x77F, 1079 = 0x437
+        assert_eq!(tp(true, 1, 1919, 1079).to_bytes(), [0x01, 0x7F, 0x77, 0x43]);
+    }
+
+    #[test]
+    fn dualsense_touch_is_decoded_on_usb_and_bluetooth() {
+        let pair = [tp(true, 9, 1919, 1079), tp(false, 4, 12, 700)];
+        for bt in [false, true] {
+            let st = parse_dualsense(
+                &DsReport {
+                    touch: pair,
+                    bt,
+                    ..Default::default()
+                }
+                .build(),
+            )
+            .unwrap();
+            assert!(st.touch_valid, "bt={bt}");
+            assert_eq!(st.touch, pair, "bt={bt}");
+        }
+        // USB: data[33..41], Bluetooth: data[34..42]
+        let usb = DsReport {
+            touch: pair,
+            ..Default::default()
+        }
+        .build();
+        assert_eq!(usb[33..37], pair[0].to_bytes());
+        assert_eq!(usb[37..41], pair[1].to_bytes());
+        // an idle default report: both fingers up
+        let idle = parse_dualsense(&DsReport::default().build()).unwrap();
+        assert!(idle.touch_valid && idle.touch.iter().all(|p| !p.active));
+    }
+
+    #[test]
+    fn dualsense_early_touch_layout_reads_one_byte_before() {
+        let pair = [tp(true, 2, 907, 376), tp(true, 3, 40, 41)];
+        let bytes = DsReport {
+            touch: pair,
+            touch_early: true,
+            ..Default::default()
+        }
+        .build();
+        assert_eq!(bytes[32..36], pair[0].to_bytes());
+        let early = parse_dualsense_with(&bytes, TouchLayout::DualSenseEarly).unwrap();
+        assert_eq!((early.touch_valid, early.touch), (true, pair));
+        // read with the standard layout it is shifted garbage, and it is not the same points
+        let standard = parse_dualsense_with(&bytes, TouchLayout::DualSense).unwrap();
+        assert_ne!(standard.touch, pair);
+        // the other fields do not depend on the layout
+        assert_eq!(
+            PadState {
+                touch: early.touch,
+                touch_valid: true,
+                ..standard
+            },
+            early
+        );
+        // no touch data: not valid, the rest parses as before
+        let none = parse_dualsense_with(&bytes, TouchLayout::None).unwrap();
+        assert!(!none.touch_valid);
+        assert_eq!(none.touch, [TouchPoint::default(); 2]);
+        assert!(
+            !parse_dualsense_with(&bytes, TouchLayout::Ds4)
+                .unwrap()
+                .touch_valid
+        );
+    }
+
+    #[test]
+    fn short_reports_have_no_touch_but_still_parse() {
+        let full = DsReport {
+            touch: [tp(true, 1, 5, 6), tp(true, 2, 7, 8)],
+            ..Default::default()
+        }
+        .build();
+        // cut inside the second point
+        for len in [28, 31, 32, 33, 40] {
+            let st = parse_dualsense(&full[..len]).unwrap();
+            assert!(!st.touch_valid, "len {len}");
+            assert_eq!(st.touch, [TouchPoint::default(); 2]);
+        }
+        assert!(parse_dualsense(&full[..41]).unwrap().touch_valid);
+        // early layout needs one byte less
+        assert!(
+            parse_dualsense_with(&full[..40], TouchLayout::DualSenseEarly)
+                .unwrap()
+                .touch_valid
+        );
+        assert!(
+            !parse_dualsense_with(&full[..39], TouchLayout::DualSenseEarly)
+                .unwrap()
+                .touch_valid
+        );
+        let d4 = Ds4Report {
+            touch: vec![[tp(true, 1, 5, 6), tp(true, 2, 7, 8)]],
+            ..Default::default()
+        }
+        .build();
+        for len in [25, 34, 40, 42] {
+            let st = parse_ds4(&d4[..len]).unwrap();
+            assert!(!st.touch_valid, "len {len}");
+        }
+        assert!(parse_ds4(&d4[..43]).unwrap().touch_valid);
+    }
+
+    #[test]
+    fn dualshock_4_touch_uses_the_newest_of_the_reports_it_carries() {
+        let report = |k: u8| {
+            [
+                tp(true, k, 100 * u16::from(k), 10 * u16::from(k)),
+                tp(false, 0, 0, 0),
+            ]
+        };
+        for bt in [false, true] {
+            // num = 0: no touch sample
+            let st = parse_ds4(
+                &Ds4Report {
+                    bt,
+                    ..Default::default()
+                }
+                .build(),
+            )
+            .unwrap();
+            assert!(!st.touch_valid, "bt={bt} num=0");
+            // num = 1, 2, 3: the last one
+            for n in 1..=3u8 {
+                let st = parse_ds4(
+                    &Ds4Report {
+                        bt,
+                        touch: (1..=n).map(report).collect(),
+                        ..Default::default()
+                    }
+                    .build(),
+                )
+                .unwrap();
+                assert!(st.touch_valid);
+                assert_eq!(st.touch, report(n), "bt={bt} num={n}");
+            }
+            // num = 5 is clamped: 3 reports on USB, 4 on Bluetooth
+            let st = parse_ds4(
+                &Ds4Report {
+                    bt,
+                    touch: (1..=5).map(report).collect(),
+                    touch_num: Some(5),
+                    ..Default::default()
+                }
+                .build(),
+            )
+            .unwrap();
+            assert_eq!(st.touch, report(if bt { 4 } else { 3 }), "bt={bt} num=5");
+        }
+        // the count byte says 4 on USB: only 3 are read
+        let usb4 = Ds4Report {
+            touch: (1..=3).map(report).collect(),
+            touch_num: Some(4),
+            ..Default::default()
+        }
+        .build();
+        assert_eq!(parse_ds4(&usb4).unwrap().touch, report(3));
+        // a count byte that promises more than the report holds: the ones that fit
+        let cut = &usb4[..usb4.len() - 20];
+        assert!(parse_ds4(cut).unwrap().touch_valid);
+        // DualSense layouts do not read a DualShock 4 report's touch
+        assert!(
+            !parse_ds4_with(&usb4, TouchLayout::DualSense)
+                .unwrap()
+                .touch_valid
+        );
+    }
+
+    #[test]
+    fn touch_quirk_table_covers_the_scuf_and_stays_inside_the_known_devices() {
+        for ((vid, pid), _, _) in TOUCH_QUIRKS {
+            assert!(known_format(*vid, *pid).is_some(), "{vid:04x}:{pid:04x}");
+        }
+        let omega = device_info(0x1B1C, 0x3A29).unwrap();
+        assert_eq!(omega.format, Format::DualSense);
+        assert_eq!(omega.touch, TouchLayout::DualSenseEarly);
+        assert!(
+            !omega.touch_verified,
+            "not seen with a finger on the pad yet"
+        );
+        let sony = device_info(0x054C, 0x0CE6).unwrap();
+        assert_eq!(
+            (sony.touch, sony.touch_verified),
+            (TouchLayout::DualSense, true)
+        );
+        assert_eq!(device_info(0x054C, 0x09CC).unwrap().touch, TouchLayout::Ds4);
+        assert!(device_info(0x1234, 0x5678).is_none());
+        // the layout the pump uses: a quirk for the Omega, the standard one for anything forced
+        assert_eq!(
+            touch_layout_for(0x1B1C, 0x3A29, Format::DualSense),
+            TouchLayout::DualSenseEarly
+        );
+        assert_eq!(
+            touch_layout_for(0x1B1C, 0x3A29, Format::Ds4),
+            TouchLayout::Ds4
+        );
+        assert_eq!(
+            touch_layout_for(0x1234, 0x5678, Format::DualSense),
+            TouchLayout::DualSense
+        );
+        assert_eq!(
+            touch_layout_for(0x1234, 0x5678, Format::Ds4),
+            TouchLayout::Ds4
+        );
+    }
+
+    #[test]
+    fn parse_report_with_picks_the_layout_and_parse_report_the_standard_one() {
+        let bytes = DsReport {
+            touch: [tp(true, 6, 321, 123), TouchPoint::default()],
+            touch_early: true,
+            ..Default::default()
+        }
+        .build();
+        let early =
+            parse_report_with(Format::DualSense, TouchLayout::DualSenseEarly, &bytes).unwrap();
+        assert_eq!(early.touch[0], tp(true, 6, 321, 123));
+        assert_eq!(
+            parse_report(Format::DualSense, &bytes),
+            parse_report_with(Format::DualSense, TouchLayout::DualSense, &bytes)
+        );
     }
 
     #[test]

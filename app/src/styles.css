@@ -296,6 +296,8 @@ button.nav-row[aria-current="true"]::before { content: ""; position: absolute; l
 .lg.hollow { border: 1.5px solid var(--dim); }
 .lg.solid { background: var(--accent); margin-left: 8px; }
 .lg.dz { border: 1px dashed var(--warn); margin-left: 8px; }
+.lg.touch { background: #9b8cff; margin-left: 8px; }
+.stick.touchpad figcaption { max-width: none; }
 
 .imu { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 @media (max-width: 1100px) { .imu { grid-template-columns: 1fr; } }
@@ -406,8 +408,28 @@ table.map th { color: var(--faint); font-weight: 600; font-size: 11px; letter-sp
 table.map td.on, table.map th.on { color: var(--accent); font-weight: 600; }
 table.images { max-width: none; }
 
+/* touchpad: the response curve editor */
+.curve-editor { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.curve-plot { position: relative; max-width: 100%; touch-action: none; }
+.curve-plot canvas { display: block; border: 1px solid var(--line); border-radius: var(--r); }
+.curve-handle { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; padding: 0; border-radius: 50%; border: 2px solid var(--accent); background: rgba(9, 11, 14, 0.9); cursor: grab; touch-action: none; }
+.curve-handle:hover:not(:disabled) { background: var(--accent-soft); box-shadow: var(--glow-soft); }
+.curve-handle:active { cursor: grabbing; }
+.curve-handle::before { content: ""; position: absolute; inset: -6px; }
+.curve-axes { display: flex; justify-content: space-between; width: 240px; }
+.curve-help { margin: 0; max-width: 300px; }
+table.curve-points { max-width: 300px; margin-top: 0; }
+table.curve-points td, table.curve-points th { vertical-align: middle; }
+table.curve-points .numfield { margin: 2px 0; }
+
 /* firmware */
 .pill.dirty { margin-left: 8px; }
+.pill.error { color: var(--danger); border-color: rgba(255, 92, 108, 0.5); background: rgba(255, 92, 108, 0.08); }
+.hint.error { border-left-color: var(--danger); background: rgba(255, 92, 108, 0.07); }
+.board-card.error { border-color: rgba(255, 92, 108, 0.5); }
+.board-card.warn { border-color: rgba(255, 184, 77, 0.45); }
+.board-card .card-pick { margin-top: 0; }
+.board-card .row-actions { margin-top: 0; }
 .flash-card.error { border-color: rgba(255, 92, 108, 0.5); }
 .flash-card.ok { border-color: rgba(46, 230, 214, 0.45); }
 .flash-card.busy { border-color: rgba(255, 184, 77, 0.45); }

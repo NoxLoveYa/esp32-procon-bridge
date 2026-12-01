@@ -1,6 +1,6 @@
 //! Procon Bridge core: everything between the HID pad and the serial link to the ESP32, as a library
-//! with no Tauri types. Port of the Python bridge in `pc/` (the behavioural reference and test oracle);
-//! the design is `docs/APP-DESIGN.md`.
+//! with no Tauri types. The design is `docs/APP-DESIGN.md`; the frozen golden fixtures in `tests/golden/`
+//! pin the numeric behaviour.
 //!
 //! Layout:
 //! - pure logic (WP2): [`parse`], [`convert`], [`imu`], [`rumble`], [`stats`], [`settings`], and the
@@ -16,6 +16,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod board;
 pub mod convert;
 pub mod discovery;
 pub mod hid;
@@ -34,6 +35,7 @@ pub mod stats;
 pub mod supervisor;
 pub mod sys;
 pub mod telemetry;
+pub mod touch;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod testkit;
@@ -45,3 +47,4 @@ pub use parse::{Format, ImuCalibration, PadState};
 pub use settings::Settings;
 pub use state::{BridgeEvent, BridgeState, Command, FlashJob, FlashProgress, FlashRunner, Phase};
 pub use supervisor::{Bridge, BridgeOptions};
+pub use touch::{TouchCfg, TouchLive};
