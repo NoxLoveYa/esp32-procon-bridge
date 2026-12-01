@@ -1,7 +1,7 @@
-# Copy of firmware/sdkconfig.defaults (the C firmware) so Bluedroid, NVS and the bootloader behave the
-# same (docs/V2-DESIGN.md F07, 3.5.5). scripts/check-sdkconfig.py compares the two files in CI: every key
-# here must equal the C value, except the ones listed in its ALLOWED_DIFFERENCES.
-# Differences, all on purpose:
+# Copy of the C firmware's sdkconfig.defaults (removed in 0.4.0; `git show d7ca66d:firmware/sdkconfig.defaults`)
+# so Bluedroid, NVS and the bootloader behave the same (docs/V2-DESIGN.md F07, 3.5.5). Keep every key as it
+# was unless a hardware-tested change says otherwise: the shipped behaviour was tuned on these values.
+# Differences from the C file, all on purpose:
 #   - the partition table lines are left out: the table is produced from boards/<id>/partitions.csv at
 #     staging (scripts/images.sh) and the app reads it from flash at run time;
 #   - CONFIG_ESP_MAIN_TASK_STACK_SIZE and CONFIG_BT_BTC_TASK_STACK_SIZE are larger (Rust formatting

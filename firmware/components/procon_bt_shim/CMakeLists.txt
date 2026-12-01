@@ -9,7 +9,7 @@ idf_component_register(
 
 # bt_shim.c is the only file that uses Bluedroid internals (BTC task hook, BTA link policy, HCI, the
 # private control blocks): give it the bt component's private include directories, and only it. The
-# list is the one of the C firmware's src/CMakeLists.txt.
+# list is the one of the C firmware's src/CMakeLists.txt (`git show d7ca66d:firmware/src/CMakeLists.txt`).
 idf_component_get_property(bt_dir bt COMPONENT_DIR)
 set(bt_stack_inc
     ${bt_dir}/common/btc/include

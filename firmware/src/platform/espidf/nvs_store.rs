@@ -9,7 +9,7 @@
 //! Bluedroid.
 //!
 //! Every operation is the C one: `nvs_open`, one `nvs_set_*` / `nvs_get_*` / `nvs_erase_key`, `nvs_commit`
-//! (writes), `nvs_close` (`firmware/src/bt_hid.c` `nvs_get6` / `nvs_set6` / `nvs_erase_key_safe`, and
+//! (writes), `nvs_close` (the C firmware's `bt_hid.c` `nvs_get6` / `nvs_set6` / `nvs_erase_key_safe`, and
 //! `settings.c`). Writes are slow (flash): the bridge calls them from the manager task only.
 
 #![allow(unsafe_code)]

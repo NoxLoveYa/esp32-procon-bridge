@@ -1,6 +1,6 @@
 /*
  * Glue to Bluedroid internals (see include/procon_bt_shim.h). Ported from the C firmware's
- * firmware/src/bt_btc.c with a `shim_` prefix; the logic is unchanged. This file is built with the
+ * bt_btc.c (`git show d7ca66d:firmware/src/bt_btc.c`) with a `shim_` prefix; the logic is unchanged. This file is built with the
  * bt component's private include directories (components/procon_bt_shim/CMakeLists.txt); no other
  * file of the firmware includes stack headers.
  *

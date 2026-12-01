@@ -1,5 +1,5 @@
 //! Resynchronising frame parser for the PC -> ESP32 direction: the firmware side of the link.
-//! Port of `firmware/src/frame_parser.c` (the C file stays until the C firmware is removed); the
+//! Port of the C firmware's `frame_parser.c` (removed with the C firmware in 0.4.0; last at `d7ca66d`); the
 //! behaviour is the same, byte for byte, and the 18 Unity cases of `test_frame_parser.c` are ported
 //! as `esp_parser::tests`. The ESP32 -> PC direction is [`crate::FrameDecoder`].
 //!
@@ -193,7 +193,7 @@ impl EspParser {
 #[cfg(test)]
 #[allow(clippy::indexing_slicing)]
 mod tests {
-    //! The 18 cases of `firmware/test/test_frame_parser/test_frame_parser.c`, same names without the
+    //! The 18 cases of the C firmware's `test_frame_parser.c`, same names without the
     //! `test_` prefix, same inputs, same asserted values.
 
     use std::vec::Vec;

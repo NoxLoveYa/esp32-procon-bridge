@@ -1,4 +1,4 @@
-//! The Bluetooth bring-up (F45-F49): the order of `bt_hid_start` in `firmware/src/bt_hid.c`, on the same
+//! The Bluetooth bring-up (F45-F49): the order of `bt_hid_start` in the C firmware's `bt_hid.c`, on the same
 //! calls. Every step that can fail returns the ESP-IDF error code (`bluetooth start failed 0x..`).
 //!
 //! 1. The BD address: NVS `bdaddr` when valid (unicast), else the Nintendo OUI plus 3 random bytes, saved

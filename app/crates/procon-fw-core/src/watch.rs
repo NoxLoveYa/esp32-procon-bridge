@@ -1,5 +1,5 @@
 //! Stuck-link watchdog: decides what to do when the Bluetooth link is up but 0x30 reports hardly get
-//! through. Port of `firmware/src/link_watch.c` (docs/V2-DESIGN.md F65).
+//! through. Port of the C firmware's `link_watch.c` (docs/V2-DESIGN.md F65).
 //!
 //! Seen on a Switch 2: after a link power-mode change Bluedroid's BTM power manager can stay in
 //! "pending" for ever (the controller never sent the mode-change event), L2CAP then sends nothing on
@@ -161,7 +161,7 @@ impl LinkWatch {
 #[cfg(test)]
 #[allow(clippy::arithmetic_side_effects)]
 mod tests {
-    //! The 10 cases of `firmware/test/test_link_watch/test_link_watch.c`, same names without the
+    //! The 10 cases of the C firmware's `test_link_watch.c`, same names without the
     //! `test_` prefix, same inputs, same asserted values.
 
     use super::*;

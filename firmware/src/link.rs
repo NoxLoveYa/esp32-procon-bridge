@@ -2,7 +2,7 @@
 //! and the TX side (`send`, which `HostLink` uses for RUMBLE, STATUS, STATS, LOG and INFO; PONG; the panic frame).
 //! The frames the bridge sends are built by the bridge core; this file only owns the wire.
 //!
-//! Port of `firmware/src/link.c`:
+//! Port of the C firmware's `link.c`:
 //!
 //! - The UART driver is installed from the RX task (core 1), so its interrupt lands on core 1. `start`
 //!   waits up to `link_init_timeout_ms` for it (F10).

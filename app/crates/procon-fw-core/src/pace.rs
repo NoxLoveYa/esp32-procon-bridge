@@ -1,4 +1,4 @@
-//! Timing rules of the 0x30 send task. Port of `firmware/src/pace.c` (docs/V2-DESIGN.md F34, F35,
+//! Timing rules of the 0x30 send task. Port of the C firmware's `pace.c` (docs/V2-DESIGN.md F34, F35,
 //! F38): pure functions over times, no clock of its own, nothing to lock.
 //!
 //! Times are microseconds of the platform clock truncated to 32 bits ([`Us32`], wrap-safe
@@ -355,7 +355,7 @@ impl Align {
 #[cfg(test)]
 #[allow(clippy::arithmetic_side_effects)]
 mod tests {
-    //! The 47 cases of `firmware/test/test_pace/test_pace.c`, same names without the `test_`
+    //! The 47 cases of the C firmware's `test_pace.c`, same names without the `test_`
     //! prefix, same inputs, same asserted values. The simulation is the C one, line for line
     //! (same xorshift generator, same 1 µs steps), so it gives the same numbers.
 

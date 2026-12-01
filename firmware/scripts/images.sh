@@ -2,7 +2,7 @@
 # Produce the three flash images of a board from a firmware build, check them, and write build.json
 # (docs/V2-DESIGN.md 3.5.6, 5.4). Used by CI (job firmware-rs-build), WSL and Git Bash.
 #
-#   firmware-rs/scripts/images.sh [--board esp32-devkit] [--target-dir DIR] [--out DIR] [--variant NAME] \
+#   firmware/scripts/images.sh [--board esp32-devkit] [--target-dir DIR] [--out DIR] [--variant NAME] \
 #                                 [-- <cargo build arguments of the build, e.g. --locked --features debug-log>]
 #
 # Needs: espflash 4.7.0 and cargo (the esp environment) on PATH, python3 (3.11+, tomllib), sha256sum, grep.
@@ -12,9 +12,9 @@
 #          esp-idf-sys build that produced it: its directory is read from `cargo build --message-format=json`
 #          (run again with the arguments after `--`, which must be those of the build; it must be up to date),
 #          and the script fails when cargo names none or more than one.
-#          (default target dir: $CARGO_TARGET_DIR, else firmware-rs/target)
+#          (default target dir: $CARGO_TARGET_DIR, else firmware/target)
 # Outputs: <out>/bootloader.bin  <out>/partitions.bin  <out>/firmware.bin  <out>/build.json
-#          (default out: firmware-rs/out/<board>)
+#          (default out: firmware/out/<board>)
 # Checks (each failure exits 1):
 #   - partitions.bin is built from boards/<board>/partitions.csv; for esp32-devkit its sha256 must equal the
 #     C firmware's (frozen below)
@@ -86,7 +86,7 @@ PY
 )"
 
 elf="$target_dir/xtensa-esp32-espidf/release/procon-firmware"
-[ -f "$elf" ] || fail "no firmware ELF at $elf (cargo build --release, see firmware-rs/README.md)"
+[ -f "$elf" ] || fail "no firmware ELF at $elf (cargo build --release, see firmware/README.md)"
 
 mkdir -p "$out"
 rm -f "$out/bootloader.bin" "$out/partitions.bin" "$out/firmware.bin" "$out/build.json"

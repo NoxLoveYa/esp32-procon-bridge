@@ -2,7 +2,7 @@
 # Delete the esp-idf-sys build directories of a target directory that the current build does not use, so the CI
 # cache stores one IDF build (about 250 MB) and not one per Cargo.lock, opt-level or feature change it has seen.
 #
-#   firmware-rs/scripts/prune_idf_builds.sh <target-dir> [-- <cargo build arguments of the build>]
+#   firmware/scripts/prune_idf_builds.sh <target-dir> [-- <cargo build arguments of the build>]
 #
 # Which build is current is what `cargo build --release --message-format=json` says (see idf_out_dir.py); the
 # build must be up to date, so run it after the build. Only a directory that holds an IDF build (`out/build`) and

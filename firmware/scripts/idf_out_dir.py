@@ -5,9 +5,9 @@ changed dependency each leave one behind), so nothing may pick one by glob. Carg
 `build-script-executed` message of esp-idf-sys (`out_dir`). Prints it; exits 1 when the output names none or more
 than one.
 
-    cargo build --release --message-format=json <args> | python -I firmware-rs/scripts/idf_out_dir.py
+    cargo build --release --message-format=json <args> | python -I firmware/scripts/idf_out_dir.py
 
-Used by images.sh (the bootloader), prune_idf_builds.sh and the sdkconfig check of the CI job firmware-rs-build.
+Used by images.sh (the bootloader), prune_idf_builds.sh and the CI job firmware-rs-build.
 """
 
 from __future__ import annotations

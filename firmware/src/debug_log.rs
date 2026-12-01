@@ -1,6 +1,6 @@
 //! Debug build only (feature `debug-log`, V2-DESIGN F80, 3.7, 3.9): the `esp_log` output, which carries the
 //! Bluedroid trace of every layer, goes into the shim's ring buffer; the `dbg_log` task drains it into LOG
-//! frames (PROTOCOL.md 0x22), so the PC bridge prints it. Port of `firmware/src/debug_log.c`; the `vprintf`
+//! frames (PROTOCOL.md 0x22), so the PC bridge prints it. Port of the C firmware's `debug_log.c`; the `vprintf`
 //! hook itself is C (`components/procon_bt_shim/debug_hook.c`, D4).
 //!
 //! The trace levels (`BT_*` tags DEBUG at boot, on a link drop and on the watchdog, WARN 2.4 s into

@@ -1,5 +1,5 @@
 # Extra settings of the debug build (`--features debug-log --config .cargo/debug-log.toml`, applied on top of
-# sdkconfig.defaults). Same content as the C firmware's sdkconfig.debug, plus CONFIG_PROCON_DEBUG_LOG
+# sdkconfig.defaults). Same content as the C firmware's sdkconfig.debug (`git show d7ca66d:firmware/sdkconfig.debug`), plus CONFIG_PROCON_DEBUG_LOG
 # (components/procon_bt_shim/Kconfig), which compiles the shim's esp_log hook in. The normal build does
 # not read this file.
 CONFIG_PROCON_DEBUG_LOG=y
@@ -18,8 +18,7 @@ CONFIG_BT_LOG_OSI_TRACE_LEVEL_WARNING=y
 
 # The trace runs in the BTC / BTU tasks: more stack for the vprintf hook. The C debug build adds 2048 to its
 # normal BTC stack (4096 -> 6144). The Rust normal build is already at 6144 (Rust formatting in the BTC
-# callbacks), so the same 2048 on top gives 8192; the C debug value is not enough here. scripts/check_sdkconfig.py
-# lists this difference.
+# callbacks), so the same 2048 on top gives 8192; the C debug value is not enough here.
 CONFIG_BT_BTC_TASK_STACK_SIZE=8192
 CONFIG_BT_BTU_TASK_STACK_SIZE=6144
 

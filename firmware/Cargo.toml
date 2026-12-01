@@ -46,8 +46,8 @@ debug = false
 # `generate_sdkconfig_defaults`): "s" gives CONFIG_COMPILER_OPTIMIZATION_SIZE (-Os), "1" gives
 # CONFIG_COMPILER_OPTIMIZATION_DEFAULT = DEBUG (-Og). The C firmware builds the IDF at -Og (the IDF default),
 # and Bluedroid's timing and stack use were measured on that build, so the Rust build matches it: only the
-# esp-idf-sys package changes; this crate and procon-fw-core stay "s". `scripts/check_sdkconfig.py --generated`
-# compares the resulting sdkconfig with the C firmware's.
+# esp-idf-sys package changes; this crate and procon-fw-core stay "s". (CI used to compare the resulting
+# sdkconfig with the C firmware's; the C firmware is gone, `CONFIG_COMPILER_OPTIMIZATION_DEBUG=y` stays the value.)
 [profile.release.package.esp-idf-sys]
 opt-level = 1
 
