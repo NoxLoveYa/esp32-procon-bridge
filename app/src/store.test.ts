@@ -20,8 +20,9 @@ const mem = new Map<string, string>();
 const { pickMock, useTransport, api } = await import("./api");
 const { MockBackend, SCENARIOS, transportOf } = await import("./mock");
 const store = await import("./store");
-const { useStore, useLive, useLatency, useLog, setPath, basicValidator, loadUi, teardown, LATENCY_RING, LOG_RING } = store;
+const { useStore, useLive, useLatency, useLog, setPath, loadUi, teardown, LATENCY_RING, LOG_RING } = store;
 const { describe } = await import("./ui/phase");
+const { validateSetting } = await import("./ui/settingsForm");
 
 const state = () => useStore.getState();
 const tick = (ms = 0) => new Promise<void>((r) => setTimeout(r, ms));
@@ -37,7 +38,7 @@ async function boot(scenario: (typeof SCENARIOS)[number][0] = "streaming") {
   useLive.setState({ live: null });
   useLatency.setState({ seconds: [] });
   useLog.setState({ lines: [] });
-  useStore.setState({ bridge: null, settings: null, schema: [], draft: {}, fieldErrors: {}, flash: null, notice: null, error: null, pairAsk: false });
+  useStore.setState({ bridge: null, settings: null, schema: [], draft: {}, flash: null, notice: null, error: null, pairAsk: false, drawerTarget: null });
   const mock = new MockBackend({ drive: false, scenario });
   useTransport(transportOf(mock));
   await state().init();
@@ -59,7 +60,7 @@ assert.equal(state().settings?.mapping.layout, "positional", "get_settings is re
 assert.deepEqual(state().schema.map((k) => k.name), ["gap", "mode", "gyro", "sniff"], "the schema is read");
 assert.equal(state().firmware?.bundled?.version, "0.4.0", "firmware_info is read");
 assert.equal(state().autostart, false);
-assert.equal(state().ui.section, "overview");
+assert.equal(state().ui.section, "live");
 
 // init is idempotent: a second call does not listen twice
 let events = 0;
@@ -122,8 +123,13 @@ mock.advance(2000);
   await tick();
   mock.advance(100);
   assert.match(useLive.getState().live!.raw ?? "", /^01[0-9a-f]{126}$/, "the raw report (64 bytes of hex) comes once the expander is open");
+  assert.equal(mock.rawOpen, true, "Rust is told to build it");
+  // what RawReport does when it unmounts (the group folds, the drawer closes): `setRawOpen(false)` while it is open, so Rust stops building it
   state().setRawOpen(false);
   await tick();
+  mock.advance(100);
+  assert.equal(mock.rawOpen, false, "Rust is told to stop building the raw report");
+  assert.equal(useLive.getState().live!.raw, null, "and the next frame has none");
   assert.equal(state().ui.rawOpen, false);
   assert.equal(JSON.parse(mem.get("procon-bridge") ?? "{}").rawOpen, undefined, "the raw expander is not saved");
 }
@@ -201,37 +207,39 @@ mock.invoke = (cmd: string, args?: Record<string, unknown>) => {
   return realSet(cmd, args);
 };
 
-assert.equal(basicValidator("mapping.deadzone", 0.9, []), "The deadzone must be at least 0 and below 0.9.", "0.9 is rejected");
-assert.equal(basicValidator("mapping.deadzone", 0.89, []), null);
-assert.equal(basicValidator("mapping.deadzone", 0, []), null);
-assert.equal(basicValidator("mapping.deadzone", -0.01, []) === null, false);
-assert.equal(basicValidator("mapping.trigger_threshold", 256, []) === null, false, "256 is rejected");
-assert.equal(basicValidator("mapping.trigger_threshold", 255, []), null);
-assert.equal(basicValidator("mapping.trigger_threshold", 0, []), null);
-assert.equal(basicValidator("mapping.trigger_threshold", 12.5, []) === null, false, "a fraction is rejected");
+// the checks the store makes are `ui/settingsForm.ts`'s (it is the store that installs them, not a component)
+assert.equal(validateSetting("mapping.deadzone", 0.9, []), "The deadzone must be at least 0 and below 0.9.", "0.9 is rejected");
+assert.equal(validateSetting("mapping.deadzone", 0.89, []), null);
+assert.equal(validateSetting("mapping.deadzone", 0, []), null);
+assert.equal(validateSetting("mapping.deadzone", -0.01, []) === null, false);
+assert.equal(validateSetting("mapping.trigger_threshold", 256, []) === null, false, "256 is rejected");
+assert.equal(validateSetting("mapping.trigger_threshold", 255, []), null);
+assert.equal(validateSetting("mapping.trigger_threshold", 1, []), null);
+assert.equal(validateSetting("mapping.trigger_threshold", 0, []) === null, false, "0 is refused: it would hold ZL / ZR at rest");
+assert.equal(validateSetting("mapping.trigger_threshold", 12.5, []) === null, false, "a fraction is rejected");
 {
   const schema = state().schema;
-  assert.equal(basicValidator("esp.gap", 0, schema) === null, false, "gap 0 is below its minimum");
-  assert.equal(basicValidator("esp.gap", 1, schema), null);
-  assert.equal(basicValidator("esp.gap", 100, schema), null);
-  assert.equal(basicValidator("esp.gap", 101, schema) === null, false);
-  assert.equal(basicValidator("esp.gyro", 2, schema), null);
-  assert.equal(basicValidator("esp.gyro", 3, schema) === null, false);
-  assert.equal(basicValidator("esp.nope", 1, schema) === null, false, "an unknown key");
-  assert.equal(basicValidator("esp.gap", undefined, schema), null, "undefined means: back to the firmware default");
+  assert.equal(validateSetting("esp.gap", 0, schema) === null, false, "gap 0 is below its minimum");
+  assert.equal(validateSetting("esp.gap", 1, schema), null);
+  assert.equal(validateSetting("esp.gap", 100, schema), null);
+  assert.equal(validateSetting("esp.gap", 101, schema) === null, false);
+  assert.equal(validateSetting("esp.gyro", 2, schema), null);
+  assert.equal(validateSetting("esp.gyro", 3, schema) === null, false);
+  assert.equal(validateSetting("esp.nope", 1, schema) === null, false, "an unknown key");
+  assert.equal(validateSetting("esp.gap", undefined, schema), null, "undefined means: back to the firmware default");
 }
 
-state().editSetting("mapping.deadzone", 0.95);
-assert.ok(state().fieldErrors["mapping.deadzone"], "an invalid edit sets a field error");
+assert.ok(state().editSetting("mapping.deadzone", 0.95), "an invalid edit comes back with its sentence");
 assert.equal(state().settings!.mapping.deadzone, 0, "and does not change the settings");
 assert.deepEqual(state().draft, {}, "nor the draft");
+assert.ok(state().editSetting("mapping.trigger_threshold", 0), "a press point of 0 is refused by the store too");
+assert.equal(state().settings!.mapping.trigger_threshold, 30, "and the default stays");
 await tick(300);
 assert.equal(sent.length, 0, "and nothing is sent");
 
-state().editSetting("mapping.deadzone", 0.1);
+assert.equal(state().editSetting("mapping.deadzone", 0.1), null);
 state().editSetting("mapping.deadzone", 0.12);
 state().editSetting("mapping.trigger_threshold", 40);
-assert.equal(state().fieldErrors["mapping.deadzone"], undefined, "a valid edit clears the field error");
 assert.equal(state().settings!.mapping.deadzone, 0.12, "the value shows at once");
 assert.equal(sent.length, 0, "but is not sent before the debounce");
 await tick(store.SETTINGS_DEBOUNCE_MS + 60);
@@ -273,13 +281,35 @@ assert.ok(useLive.getState().live!.sw.buttons.length === 3, "Switch buttons are 
 // --- the UI preferences ---------------------------------------------------------------------------------------------------------
 state().setSection("latency");
 state().setGraphSpan(120);
-assert.deepEqual(JSON.parse(mem.get("procon-bridge")!), { section: "latency", graphSpan: 120 }, "section and graph span are saved");
+assert.deepEqual(JSON.parse(mem.get("procon-bridge")!), { section: "latency", graphSpan: 120, advanced: false, groups: {} }, "section, graph span, Show advanced and the groups are saved");
 assert.deepEqual([loadUi().section, loadUi().graphSpan, loadUi().rawOpen], ["latency", 120, false], "and loaded");
 mem.set("procon-bridge", "not json");
-assert.deepEqual(loadUi(), { section: "overview", rawOpen: false, graphSpan: 60 }, "corrupt data gives the defaults");
-mem.set("procon-bridge", JSON.stringify({ section: "nope", graphSpan: 5 }));
-assert.deepEqual([loadUi().section, loadUi().graphSpan], ["overview", 60], "unknown values give the defaults");
-state().setSection("overview");
+assert.deepEqual(loadUi(), { section: "live", rawOpen: false, graphSpan: 60, drawer: false, advanced: false, groups: {} }, "corrupt data gives the defaults");
+mem.set("procon-bridge", JSON.stringify({ section: "nope", graphSpan: 5, advanced: "yes", groups: { controls: "open", app: true, nope: true } }));
+assert.deepEqual([loadUi().section, loadUi().graphSpan, loadUi().advanced, loadUi().groups], ["live", 60, false, { app: true }], "unknown values give the defaults; a group flag must be a boolean");
+mem.set("procon-bridge", JSON.stringify({ section: "overview" }));
+assert.equal(loadUi().section, "live", "the section of the old layout opens the live view");
+
+// the settings drawer: not saved open, "Show advanced" and the open groups are
+state().setDrawer(true);
+assert.equal(state().ui.drawer, true);
+assert.equal(JSON.parse(mem.get("procon-bridge")!).drawer, undefined, "the drawer opens closed on every launch");
+state().setDrawer(false);
+state().setAdvanced(true);
+state().setGroupOpen("controls", false);
+state().setGroupOpen("app", true);
+assert.deepEqual(
+  [loadUi().advanced, loadUi().groups],
+  [true, { controls: false, app: true }],
+  "Show advanced and the groups the person opened or closed are loaded again",
+);
+state().openSettings("hardware");
+assert.deepEqual([state().ui.drawer, state().ui.advanced, state().ui.groups.hardware], [true, true, true], "opening on an Advanced group turns Show advanced on and opens it");
+state().setAdvanced(false);
+state().openSettings("controls");
+assert.equal(state().ui.advanced, false, "a basic group leaves Show advanced alone");
+state().setDrawer(false);
+state().setSection("live");
 
 // --- every UI state of the design is reachable, and reads as the design says ------------------------------------------------------
 const expect: Record<string, { phase: string; headline: RegExp; action: string | null }> = {
@@ -548,7 +578,7 @@ assert.equal(state().bridge!.pairing.step, "idle", "the done message goes away")
 mock = await boot("idle");
 state().setSection("latency");
 mock.showPairing();
-assert.equal(state().ui.section, "overview", "the page goes to the section that has the Switch card");
+assert.equal(state().ui.section, "live", "the page goes to the live view");
 assert.equal(state().pairAsk, true, "and asks before it pairs");
 await run(mock, 2000);
 assert.equal(state().bridge!.pairing.step, "idle", "nothing is paired before the answer: the Switch is not forgotten");
@@ -565,7 +595,7 @@ assert.equal(state().bridge!.pairing.step, "asking", "the answer Pair starts the
 mock = await boot("pairing");
 mock.showPairing();
 assert.equal(state().pairAsk, false, "a running pairing is not offered again");
-assert.equal(state().ui.section, "overview");
+assert.equal(state().ui.section, "live");
 // no pairing while the firmware is flashed
 mock = await boot("flashing");
 state().dismissNotice();
@@ -573,7 +603,7 @@ mock.showPairing();
 assert.equal(state().pairAsk, false, "no question while flashing");
 assert.match(state().notice ?? "", /flashed/, "the page says why");
 mock.dispose();
-state().setSection("overview");
+state().setSection("live");
 // the page stops listening on teardown
 {
   const quiet = await boot("idle");
@@ -687,6 +717,154 @@ await assert.rejects(
   /deadzone/i,
   "the backend validates too",
 );
+
+// --- the boards selector: the same value for the same state (a new `[]` each call looped the Firmware tab: "Maximum update depth exceeded") ---
+{
+  const noFirmware = { firmware: null };
+  assert.equal(store.selectBoards(noFirmware), store.selectBoards(noFirmware), "no firmware: the same list every time");
+  assert.equal(store.selectBoards(noFirmware), store.NO_BOARDS, "which is the one constant");
+  const noBoards = { firmware: { bundled: null, device: null } } as unknown as Pick<import("./store").State, "firmware">;
+  assert.equal(store.selectBoards(noBoards), store.NO_BOARDS, "a firmware answer without boards: the constant too");
+  mock = await boot("streaming");
+  assert.equal(store.selectBoards(state()), store.selectBoards(state()), "with firmware: the list the answer holds");
+  assert.deepEqual(store.selectBoards(state()).map((b) => b.id), ["esp32-devkit"]);
+}
+
+// --- a connection profile names which board keys are set: the firmware's defaults are never copied into the settings ------------------------
+{
+  const { profileEdits, profileOf } = await import("./ui/profile");
+  mock = await boot("streaming");
+  const now = () => profileOf(state().settings!.esp, state().bridge!.config, state().bridge!.esp?.status != null);
+  assert.deepEqual(mock.settings.esp, {}, "a new install sets no board key");
+  assert.equal(now().id, "lowest", "nothing set is Lowest latency");
+  const sentNow: unknown[] = [];
+  const realInvoke = mock.invoke.bind(mock);
+  mock.invoke = (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === "set_settings") sentNow.push(args);
+    return realInvoke(cmd, args);
+  };
+  const pick = async (id: "lowest" | "battery") => {
+    for (const [path, value] of profileEdits(id)) state().editSetting(path, value);
+    await state().commitSettings();
+  };
+  await pick("battery");
+  assert.equal(sentNow.length, 1, "a profile is one set_settings");
+  assert.deepEqual(mock.settings.esp, { sniff: 1 }, "Battery saver sets only power saving");
+  assert.deepEqual(state().settings!.esp, { sniff: 1 }, "and the page's copy agrees");
+  assert.equal(now().id, "battery");
+  state().editSetting("esp.gap", 9);
+  assert.equal(now().id, "custom", "any other key set makes it Custom");
+  await state().commitSettings();
+  assert.deepEqual(mock.settings.esp, { sniff: 1, gap: 9 });
+  await pick("battery");
+  assert.deepEqual(mock.settings.esp, { sniff: 1 }, "picking a profile removes the keys it does not set");
+  await pick("lowest");
+  assert.deepEqual(mock.settings.esp, {}, "Lowest latency sets nothing: the board's own defaults apply");
+  assert.deepEqual(state().settings!.esp, {});
+  await pick("battery");
+  state().editSetting("esp.gap", 9);
+  state().editSetting("esp.mode", 0);
+  await state().commitSettings();
+  assert.deepEqual(mock.settings.esp, { sniff: 1, gap: 9, mode: 0 });
+  await pick("lowest");
+  assert.deepEqual(mock.settings.esp, {}, "Lowest latency clears all four, whatever was set");
+
+  // "Use board default" on one key takes out that key and no other
+  state().editSetting("esp.gap", 9);
+  state().editSetting("esp.gyro", 1);
+  state().editSetting("esp.sniff", 1);
+  await state().commitSettings();
+  assert.deepEqual(mock.settings.esp, { gap: 9, gyro: 1, sniff: 1 });
+  state().resetEspKey("gyro");
+  await state().commitSettings();
+  assert.deepEqual(mock.settings.esp, { gap: 9, sniff: 1 }, "only that key is removed");
+  assert.deepEqual(state().settings!.esp, { gap: 9, sniff: 1 });
+  mock.invoke = realInvoke;
+}
+
+// --- Reset all: it stops at the first step that fails, and says which --------------------------------------------------------------------------------
+{
+  mock = await boot("streaming");
+  state().editSetting("mapping.trigger_threshold", 90);
+  await state().commitSettings();
+  const calls: string[] = [];
+  const realInvoke = mock.invoke.bind(mock);
+  mock.invoke = (cmd: string, args?: Record<string, unknown>) => {
+    calls.push(cmd);
+    return cmd === "set_settings" ? Promise.reject("The backend says no.") : realInvoke(cmd, args);
+  };
+  await state().resetAll();
+  assert.doesNotMatch(state().notice ?? "", /back to their defaults/, "a failed step is not reported as done");
+  assert.match(state().notice ?? "", /Reset stopped: the app settings could not be reset \(The backend says no\.\)/, "it names what failed and why");
+  assert.ok(!calls.includes("select_port") && !calls.includes("reset_esp_config") && !calls.includes("select_board"), "and the steps after it are not run");
+  assert.equal(state().settings!.mapping.trigger_threshold, 90, "the page shows what the backend still holds");
+  assert.equal(await state().commitSettings(), true, "nothing is left unsent");
+
+  // a later step failing: the ones before it stay done, the ones after are not run
+  state().dismissNotice();
+  calls.length = 0;
+  mock.invoke = (cmd: string, args?: Record<string, unknown>) => {
+    calls.push(cmd);
+    return cmd === "select_port" ? Promise.reject("The port is busy.") : realInvoke(cmd, args);
+  };
+  await state().resetAll();
+  assert.match(state().notice ?? "", /Reset stopped: the port choice could not be reset \(The port is busy\.\)/);
+  assert.deepEqual(calls.filter((c) => c.startsWith("select_") || c === "reset_esp_config"), ["reset_esp_config", "select_port"], "the board's keys were reset, the controller and the board type were not reached");
+  assert.equal(mock.settings.mapping.trigger_threshold, 30, "the settings step had gone through");
+
+  // and a commitSettings of a refused draft says false
+  mock.invoke = (cmd, args) => (cmd === "set_settings" ? Promise.reject("No.") : realInvoke(cmd, args));
+  state().editSetting("mapping.deadzone", 0.3);
+  assert.equal(await state().commitSettings(), false, "commitSettings is false when Rust refuses");
+  mock.invoke = realInvoke;
+  state().dismissNotice();
+}
+
+// --- Reset all: every setting back to its default --------------------------------------------------------------------------------------------
+{
+  mock = await boot("streaming");
+  const edit = (p: string, v: unknown) => state().editSetting(p, v);
+  edit("mapping.layout", "label");
+  edit("mapping.deadzone", 0.3);
+  edit("mapping.trigger_threshold", 90);
+  edit("mapping.rumble", false);
+  edit("mapping.touchpad.mode", "joystick");
+  edit("mapping.touchpad.smoothing_ms", 100);
+  edit("esp.gap", 20);
+  edit("devices.vidpid", [0x054c, 0x0ce6]);
+  edit("devices.format", "ds4");
+  edit("app.close_to_tray", false);
+  edit("app.measure_in_background", true);
+  await state().commitSettings();
+  await state().selectPort("COM5");
+  await state().selectBoard("esp32-devkit");
+  await state().setAutostart(true);
+  await state().resetAll();
+  const s = mock.settings;
+  assert.deepEqual([s.mapping.layout, s.mapping.deadzone, s.mapping.trigger_threshold, s.mapping.rumble], ["positional", 0, 30, true], "the mapping");
+  assert.deepEqual([s.mapping.touchpad.mode, s.mapping.touchpad.smoothing_ms, s.mapping.touchpad.stick], ["default", 20, "right"], "the touchpad");
+  assert.deepEqual(s.esp, {}, "the board's keys");
+  assert.deepEqual([s.devices.vidpid, s.devices.format, s.devices.port, s.devices.board], [null, null, null, null], "the hardware overrides");
+  assert.deepEqual([s.app.close_to_tray, s.app.measure_in_background, s.app.auto_start_bridge], [true, false, true], "the app preferences");
+  assert.equal(state().autostart, true, "the Windows startup entry is the system's: it is not reset");
+  assert.deepEqual(state().settings, s, "and the page's copy is what the backend holds");
+  assert.match(state().notice ?? "", /back to their defaults/);
+  state().dismissNotice();
+}
+
+// the one "Touchpad does" choice writes the mode and the stick
+{
+  const { touchDoesEdits, touchDoes } = await import("./ui/settingsCatalog");
+  mock = await boot("streaming");
+  for (const [path, value] of touchDoesEdits("left")) state().editSetting(path, value);
+  await state().commitSettings();
+  assert.deepEqual([mock.settings.mapping.touchpad.mode, mock.settings.mapping.touchpad.stick], ["joystick", "left"]);
+  assert.equal(touchDoes(mock.settings.mapping.touchpad), "left");
+  for (const [path, value] of touchDoesEdits("capture")) state().editSetting(path, value);
+  await state().commitSettings();
+  assert.deepEqual([mock.settings.mapping.touchpad.mode, mock.settings.mapping.touchpad.stick], ["default", "left"], "Capture button keeps the stick for next time");
+  assert.equal(touchDoes(mock.settings.mapping.touchpad), "capture");
+}
 
 // a failed command becomes a toast
 mock = await boot("flashing");

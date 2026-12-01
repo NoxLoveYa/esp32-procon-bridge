@@ -2,12 +2,10 @@ import { useLatency } from "../store";
 import { sparkline } from "../ui/spark";
 import { ACCENT, DIM, useCanvas } from "./useCanvas";
 
-const W = 240;
-const H = 44;
 const SLOTS = 60;
 
 /** The estimated latency of the last 60 seconds as a line, drawn on a canvas from `useLatency` without React renders. */
-export function Sparkline() {
+export function Sparkline({ width: W = 240, height: H = 44 }: { width?: number; height?: number }) {
   const draw = (ctx: CanvasRenderingContext2D, w: number, h: number) => {
     const values = useLatency.getState().seconds.slice(-SLOTS).map((s) => s.est_ms);
     const { points } = sparkline(values, SLOTS, w, h, 3);

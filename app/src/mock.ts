@@ -124,8 +124,8 @@ export const SCHEMA: ConfigKeyDef[] = [
   { id: 4, name: "sniff", min: 0, max: 1, label: "Power saving", help: "Allow Bluetooth sniff mode: saves power, adds latency.", options: [[0, "Off (lowest latency)"], [1, "Allowed (power saving)"]], applies: "next-connection" },
 ];
 
-/** What the mock ESP32 reports for a key nobody set: its "config.h". */
-const FIRMWARE_DEFAULT: Record<string, number> = { gap: 8, mode: 0, gyro: 1, sniff: 0 };
+/** What the mock ESP32 reports for a key nobody set: the real firmware's defaults (`PROCON_CFG_*`; `FIRMWARE_DEFAULTS` in `ui/profile.ts`). */
+const FIRMWARE_DEFAULT: Record<string, number> = { gap: 6, mode: 1, gyro: 2, sniff: 0 };
 
 export const defaultSettings = (): Settings => ({
   version: 1,
@@ -1017,7 +1017,7 @@ export class MockBackend {
     const m = s.mapping;
     if (m.layout !== "positional" && m.layout !== "label") throw "The layout must be positional or label.";
     if (!(m.deadzone >= 0 && m.deadzone < 0.9)) throw "The deadzone must be at least 0 and below 0.9.";
-    if (!Number.isInteger(m.trigger_threshold) || m.trigger_threshold < 0 || m.trigger_threshold > 255) throw "The trigger threshold must be a whole number from 0 to 255.";
+    if (!Number.isInteger(m.trigger_threshold) || m.trigger_threshold < 1 || m.trigger_threshold > 255) throw "The trigger threshold must be a whole number from 1 to 255.";
     const bad = validateTouchpad(m.touchpad);
     if (bad) throw bad;
     for (const [name, value] of Object.entries(s.esp)) {

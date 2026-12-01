@@ -8,13 +8,12 @@ interface TileProps {
   value: ReactNode;
   sub?: ReactNode;
   tone?: "warn" | "ok";
-  wide?: boolean;
   title?: string;
 }
 
-function Tile({ label, value, sub, tone, wide, title }: TileProps) {
+function Tile({ label, value, sub, tone, title }: TileProps) {
   return (
-    <div className={`tile${wide ? " wide" : ""}`} data-tone={tone} title={title}>
+    <div className="tile" data-tone={tone} title={title}>
       <span className="label">{label}</span>
       <span className="tile-num mono">{value}</span>
       {sub && <small className="tile-sub dim">{sub}</small>}
@@ -68,7 +67,7 @@ export function LatencyTiles() {
       />
       <Tile label="Refused" value={esp ? `${esp.refused} /s` : "n/a"} sub={esp ? `${esp.accepted} accepted · ${esp.inputs} INPUT/s` : undefined} tone={esp && esp.refused > 0 ? "warn" : undefined} title="Reports the Bluetooth stack refused or that were congested" />
       <Tile label="Bad writes" value={s ? String(s.bad_writes) : "n/a"} sub="serial writes the OS cut short" tone={s && s.bad_writes > 0 ? "warn" : undefined} title="Zero or short serial writes (Python: WRITE FAILS)" />
-      <Tile label="Estimate" value={ms(s?.est_ms)} sub="PC + round trip / 2 + ESP32 wait + enqueue" tone={s?.est_ms != null ? "ok" : undefined} wide title={EST_NOTE} />
+      <Tile label="Estimate" value={ms(s?.est_ms)} sub="PC + round trip / 2 + ESP32 wait + enqueue" tone={s?.est_ms != null ? "ok" : undefined} title={EST_NOTE} />
     </div>
   );
 }

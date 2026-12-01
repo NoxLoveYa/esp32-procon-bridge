@@ -26,8 +26,24 @@ publisher" on the installer). Click **More info**, then **Run anyway**. The app 
 is part of Windows 11 and of current Windows 10.
 
 The ESP32 firmware of the same release is inside the exe: a board without it shows a banner, and the **Firmware**
-section flashes it (or flashes a folder of firmware images you built). The close button hides the window to the tray and the
+tab flashes it (or flashes a folder of firmware images you built). The close button hides the window to the tray and the
 bridge keeps running; quit from the tray icon.
+
+### The screens
+
+One controller, one ESP32, one Switch. The title bar has the **Bridge** switch (on: the app reads the controller and
+streams to the board). The tabs are:
+
+- **Live**: a status band that says what is going on in a sentence with its one action (Start, Retry, Flash firmware,
+  Pair…), the player lights, and the chain controller → ESP32 board → Switch. Under it the controller, live, with both
+  sticks and both triggers (the amber mark is the press point), and at the right the latency (big number, a
+  minute of history, where the time goes), the touchpad, and the two settings you touch while playing. Hover a part of
+  the chain, or Tab to it, for the USB id, chip and BD address (the Firmware tab lists the chip and BD address too).
+- **Latency**, **Firmware** and **Log** as before.
+- **Settings** (button at the right of the tabs) opens a drawer next to the live view: change a value and watch the
+  sticks, the press point or the touchpad curve react. Type in the search box to find a setting by its name or by what it
+  does ("gap", "dead zone", "power"). **Show advanced** reveals the Touchpad fine-tune, Connection and Hardware groups.
+  Changes apply at once and are saved; **Reset all…** puts every setting back to its default.
 
 | What | Where |
 |---|---|
@@ -38,14 +54,17 @@ bridge keeps running; quit from the tray icon.
 ## Touchpad mode
 
 On a DualSense or DualShock 4 the touchpad can drive a stick (the SCUF Omega receiver puts its touch block one byte
-earlier than a DualSense, report byte 32; checked on the real pad, see [`../docs/PARITY.md`](../docs/PARITY.md)). **Settings → Touchpad** has two modes:
+earlier than a DualSense, report byte 32; checked on the real pad, see [`../docs/PARITY.md`](../docs/PARITY.md)). **Settings › Touchpad** has one
+choice, **Touchpad does**:
 
 - **Capture button** (default): pressing the touchpad is the Switch's Capture button, as before, and nothing else is read from the pad.
-- **Joystick**: a finger sliding on the touchpad moves the left or right stick of the Switch by its *speed* (relative
-  mapping, so lifting and re-landing does not jump). Finger speed goes through smoothing, a deadzone, a response curve
-  (linear, power, S-curve, or a custom curve of 2 to 8 points you drag in the editor) and a max deflection, then joins
-  the physical stick (**Add**, clamped to the circle, or **Max**). **Release** eases the stick back to the centre when
-  the finger lifts. **Invert Y** and the touchpad press (Capture, a press of the stick, or nothing) are settings too.
+- **Moves left stick** / **Moves right stick** (`mode` joystick, `stick` left or right): a finger sliding on the touchpad
+  moves that stick of the Switch by its *speed* (relative mapping, so lifting and re-landing does not jump). Finger speed
+  goes through smoothing, a dead zone ("Ignore slow slides"), a response curve (Straight, Gentle start, S-curve, or a custom
+  curve of 2 to 8 points you drag in the editor) and a max push ("Max stick push"), then joins the physical stick
+  (**Add**, clamped to the circle, or **Stronger wins**). **Glide after lift** eases the stick back to the centre when the
+  finger lifts. **Invert up/down** and the touchpad press (Capture, a press of the stick, or nothing) are settings too.
+  Response and Sensitivity are in the Touchpad group; the rest is in **Touchpad fine-tune** (Show advanced).
 
 Defaults (`mapping.touchpad` in `settings.json`): joystick off, right stick, power curve 1.5, sensitivity 1.0, deadzone
 0.05, max deflection 1.0, smoothing 20 ms, release 40 ms, combine add, invert Y off, click Capture. At sensitivity 1
@@ -53,8 +72,8 @@ a swipe of 1.5 pad widths per second gives full deflection. The ranges and the m
 [`../docs/V2-DESIGN.md`](../docs/V2-DESIGN.md) section 6; Rust refuses a value outside them with one sentence
 (`touchpad.sensitivity must be 0.1..10, got 12`), and the page checks the same ranges first (`src/ui/touchForm.ts`).
 
-The live view shows, in joystick mode, the touchpad with the finger dots and an arrow for what the touchpad adds, a thin
-arrow on the target stick's plot, and in Settings the curve editor with a dot for your finger on the curve. All of it
+The live screen shows, when the touchpad moves a stick, the touchpad with the finger dots and an arrow for what the touchpad adds, a thin
+arrow on the target stick's plot, and in the Settings drawer the curve editor with a dot for your finger on the curve. All of it
 comes from the `live` event (`LiveFrame.ps.touch` and `LiveFrame.touch`). The page and Rust must draw the same curve:
 `src/ui/touch_curve.fixture.json` holds what Rust computes for every curve kind, and `src/ui/touchCurve.test.ts` checks the
 TypeScript against it to 1e-9. After a change to a curve in `bridge-core/src/touch.rs`:
@@ -72,15 +91,15 @@ The app works out which board the ESP32 is, so it flashes the image that fits (d
 [`../docs/V2-DESIGN.md`](../docs/V2-DESIGN.md) sections 4 and 5.6; the INFO frame is in
 [`../docs/PROTOCOL.md`](../docs/PROTOCOL.md)). The order, from the most to the least certain:
 
-1. **Your choice**: **Firmware → Board** has a list (Automatic, or a board of the registry). It is saved as
+1. **Your choice**: **Settings › Hardware › Board type** has a list (Automatic, or a board of the registry). It is saved as
    `devices.board`. A board you choose is still checked against the chip before anything is written; a mismatch is
    refused, never forced.
 2. **The firmware's INFO frame**: when the first STATUS arrives the app sends COMMAND `0x03` (again after 0.5 s and
    1 s). A firmware of protocol revision 2 (C 0.3.0, Rust) answers with its board, version, implementation (C or
-   Rust), chip, revision and BD address; the EspCard and the Firmware section show them, and the version is known
+   Rust), chip, revision and BD address; the Firmware tab and the tooltip of the chain show them, and the version is known
    right after a flash, without waiting for a boot line. A first boot reports the BD address as zero: the app asks
    again when the Switch side moves past pairing, and after 2, 4 and 8 seconds.
-3. **A chip reading**: **Detect board** (and every flash of a board that is only guessed) releases the port, reads the
+3. **A chip reading**: **Detect board** (Settings › Hardware; and every flash of a board that is only guessed) releases the port, reads the
    chip with espflash, resets the board once and reopens the port, so the Switch link drops for a few seconds. It never
    runs by itself while the bridge streams. A chip that cannot run the bridge (anything but a dual-core ESP32 with
    Bluetooth Classic: S2, S3, C-series, H2, P4, a single-core ESP32-SOLO) shows the sentence from
@@ -198,7 +217,7 @@ Latency check without hardware (a fake 250 Hz pad, no serial port):
 cargo run -p bridge-core --release --example headless -- --fake-pad --no-serial --seconds 5
 ```
 
-With a board, `--port COMx` replaces `--no-serial`; it prints the same per-second lines as the app's Latency section.
+With a board, `--port COMx` replaces `--no-serial`; it prints the same per-second lines as the app's Latency tab.
 
 Firmware tests without a gamepad: `procon_input` opens the port itself (DTR and RTS low, no reset), sends INPUT
 frames at 250 Hz with the buttons you script, and prints LOG and STATUS frames and one STATS line per second. It

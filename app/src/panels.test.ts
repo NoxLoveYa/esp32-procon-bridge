@@ -1,6 +1,6 @@
 /**
- * What the WP7 panels stand on, without a browser: the settings edits with the form's own validator (`ui/settingsForm.ts`
- * installed the way `SettingsPanel` installs it), the rows of the ESP32 link built from the store, the flash job as the
+ * What the panels stand on, without a browser: the settings edits with the form's own validator (`ui/settingsForm.ts`
+ * installed the way `SettingsDrawer` installs it), the values of the board's keys in force and the status line of the Connection group, the flash job as the
  * Firmware panel reads it (bytes over the whole job, the erase effect), and the fake backend's warm start and mid-flash
  * replay that the Latency, Log and Firmware screens are reviewed with.
  */
@@ -20,8 +20,10 @@ const { useTransport, api } = await import("./api");
 type FlashProgress = import("./api").FlashProgress;
 const { MockBackend, transportOf } = await import("./mock");
 const store = await import("./store");
-const { useStore, useLive, useLatency, useLog, teardown, setSettingsValidator, basicValidator } = store;
-const { validateSetting, espRows } = await import("./ui/settingsForm");
+const { useStore, useLive, useLatency, useLog, teardown } = store;
+const { validateSetting } = await import("./ui/settingsForm");
+const { effectiveValues, connectionStatus, profileOf } = await import("./ui/profile");
+const { buildCatalog } = await import("./ui/settingsCatalog");
 const { flashView } = await import("./ui/flash");
 const { seriesOf } = await import("./ui/graph");
 
@@ -33,15 +35,14 @@ async function boot(scenario: Parameters<typeof MockBackend.prototype.scenario>[
   useLive.setState({ live: null });
   useLatency.setState({ seconds: [] });
   useLog.setState({ lines: [] });
-  useStore.setState({ bridge: null, settings: null, schema: [], draft: {}, fieldErrors: {}, flash: null, notice: null, error: null, pairAsk: false });
+  useStore.setState({ bridge: null, settings: null, schema: [], draft: {}, flash: null, notice: null, error: null, pairAsk: false, drawerTarget: null });
   const mock = new MockBackend({ drive: false, scenario, ...extra });
   useTransport(transportOf(mock));
   await state().init();
   return mock;
 }
 
-// --- the form's validator, installed as SettingsPanel installs it -----------------------------------------------------------
-setSettingsValidator(validateSetting);
+// --- the form's validator, which is the store's own --------------------------------------------------------------------------
 let mock = await boot();
 const sent: Record<string, unknown>[] = [];
 const realInvoke = mock.invoke.bind(mock);
@@ -50,23 +51,18 @@ mock.invoke = (cmd: string, args?: Record<string, unknown>) => {
   return realInvoke(cmd, args);
 };
 
-state().editSetting("esp.gap", 101);
-assert.match(state().fieldErrors["esp.gap"], /Report gap.*1 to 100/, "a value above the schema range is refused before it is sent");
-state().editSetting("esp.mode", 5);
-assert.match(state().fieldErrors["esp.mode"], /Fixed cadence/, "an option key names its options");
-state().editSetting("mapping.deadzone", 0.9);
-assert.ok(state().fieldErrors["mapping.deadzone"], "deadzone 0.9 is refused");
-state().editSetting("mapping.trigger_threshold", 256);
-assert.ok(state().fieldErrors["mapping.trigger_threshold"], "threshold 256 is refused");
-state().editSetting("devices.vidpid", [0x10000, 1]);
-assert.ok(state().fieldErrors["devices.vidpid"], "a USB id above 16 bits is refused");
+assert.match(state().editSetting("esp.gap", 101) ?? "", /Report gap.*1 to 100/, "a value above the schema range is refused before it is sent");
+assert.match(state().editSetting("esp.mode", 5) ?? "", /Fixed cadence/, "an option key names its options");
+assert.ok(state().editSetting("mapping.deadzone", 0.9), "deadzone 0.9 is refused");
+assert.ok(state().editSetting("mapping.trigger_threshold", 256), "threshold 256 is refused");
+assert.match(state().editSetting("mapping.trigger_threshold", 0) ?? "", /from 1 to 255/, "threshold 0 is refused: it would hold ZL / ZR at rest");
+assert.ok(state().editSetting("devices.vidpid", [0x10000, 1]), "a USB id above 16 bits is refused");
 await tick(store.SETTINGS_DEBOUNCE_MS + 60);
 assert.equal(sent.length, 0, "nothing was sent for any of them");
 assert.deepEqual(state().draft, {}, "and nothing is waiting");
 
-state().editSetting("esp.gap", 100);
-state().editSetting("esp.gap", 12);
-assert.equal(state().fieldErrors["esp.gap"], undefined, "a good value clears the error");
+assert.equal(state().editSetting("esp.gap", 100), null);
+assert.equal(state().editSetting("esp.gap", 12), null, "a good value is accepted");
 state().editSetting("devices.vidpid", [0x054c, 0x0ce6]);
 state().editSetting("devices.format", "ds4");
 await tick(store.SETTINGS_DEBOUNCE_MS + 60);
@@ -81,21 +77,20 @@ await tick(store.SETTINGS_DEBOUNCE_MS + 60);
 assert.equal(mock.settings.devices.vidpid, null, "clearing the override sends null: automatic");
 assert.equal(mock.settings.devices.format, null);
 
-// the rows: what was set shows the reply, what was not stays "firmware default"
+// the values in force: what was set wins, the rest is what the ESP32 reports (its firmware defaults), and the status line says what it did
 {
-  const rows = espRows(state().schema, state().settings!, state().bridge!.config);
-  assert.deepEqual(rows.map((r) => r.def.name), ["gap", "mode", "gyro", "sniff"], "one row per key of the schema, in its order");
-  const gap = rows.find((r) => r.def.name === "gap")!;
-  assert.deepEqual([gap.set, gap.reported, gap.reply], [12, 12, "applied"], "a set key: its value, what the ESP32 reports, the reply");
-  const mode = rows.find((r) => r.def.name === "mode")!;
-  assert.deepEqual([mode.set, mode.reported, mode.reply], [null, 0, null], "an unset key: the firmware default, which the ESP32 reports");
+  const { config } = state().bridge!;
+  const eff = effectiveValues(state().settings!.esp, config);
+  assert.deepEqual(eff, { gap: 12, mode: 1, gyro: 2, sniff: 0 }, "a set key: its value; an unset key: the firmware default the ESP32 reports");
+  assert.equal(profileOf(state().settings!.esp, config, true).id, "custom", "gap 12 is neither profile");
+  assert.deepEqual(connectionStatus(state().schema, state().settings!.esp, config, true), { tone: "ok", text: "The board applied it." }, "the one key that was set was applied");
 }
 
 // back to the firmware default: the key leaves the settings that are sent
 state().resetEspKey("gap");
 await tick(store.SETTINGS_DEBOUNCE_MS + 60);
 assert.equal("gap" in mock.settings.esp, false, "a reset key is unset, not set to the default's number");
-assert.equal(espRows(state().schema, state().settings!, state().bridge!.config).find((r) => r.def.name === "gap")!.set, null);
+assert.equal(effectiveValues(state().settings!.esp, state().bridge!.config).gap, 6, "and the firmware default (6 ms) is in force again");
 
 // the whole reset
 state().editSetting("esp.gyro", 2);
@@ -111,9 +106,9 @@ assert.deepEqual(state().settings!.esp, {}, "and the page copy follows");
   const next = [...state().schema, { id: 5, name: "rssi_floor", min: 10, max: 90, label: "Signal floor", help: "", options: [] as [number, string][], applies: "immediately" as const }];
   assert.equal(validateSetting("esp.rssi_floor", 40, next), null);
   assert.equal(validateSetting("esp.rssi_floor", 91, next) === null, false);
-  assert.equal(espRows(next, state().settings!, state().bridge!.config).length, 5);
+  const extra = buildCatalog(next).filter((d) => d.id === "esp:rssi_floor");
+  assert.deepEqual(extra.map((d) => [d.group, d.label]), [["connection", "Signal floor"]], "and the drawer's Connection group gets its row");
 }
-setSettingsValidator(basicValidator);
 
 // --- the flash job as the Firmware panel reads it ----------------------------------------------------------------------------
 mock = await boot();

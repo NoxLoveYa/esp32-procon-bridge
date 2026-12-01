@@ -35,6 +35,9 @@ pub const DEADZONE_LIMIT: f64 = 0.9;
 pub enum SettingsError {
     #[error("deadzone must be 0 or more and below 0.9, got {0}")]
     Deadzone(f64),
+    /// 0 would count every idle trigger as ZL / ZR held (`l2 >= 0`), so it is refused.
+    #[error("trigger threshold must be 1..255, got {0}")]
+    TriggerThreshold(u8),
     #[error("unknown ESP32 setting '{0}': use {keys}", keys = esp_key_list())]
     UnknownEspKey(String),
     #[error("{name} must be {min}..{max}, got {value}")]
@@ -264,6 +267,9 @@ impl Settings {
         if !d.is_finite() || !(0.0..DEADZONE_LIMIT).contains(&d) {
             return Err(SettingsError::Deadzone(d));
         }
+        if self.mapping.trigger_threshold == 0 {
+            return Err(SettingsError::TriggerThreshold(0));
+        }
         self.mapping
             .touchpad
             .validate()
@@ -289,7 +295,7 @@ impl Settings {
     }
 
     /// Fix whatever [`validate`](Self::validate) would refuse, the way loading a file does: a bad
-    /// deadzone goes back to 0, unknown or out-of-range ESP32 keys are dropped (= firmware default),
+    /// deadzone goes back to 0, a trigger threshold of 0 to the default, unknown or out-of-range ESP32 keys are dropped (= firmware default),
     /// empty device strings become `None`, the version is current. Returns one warning per fix.
     pub fn sanitize(&mut self) -> Vec<String> {
         let mut warn = Vec::new();
@@ -297,6 +303,12 @@ impl Settings {
         if !d.is_finite() || !(0.0..DEADZONE_LIMIT).contains(&d) {
             warn.push(format!("mapping.deadzone {d} is outside 0..0.9; using 0"));
             self.mapping.deadzone = 0.0;
+        }
+        if self.mapping.trigger_threshold == 0 {
+            warn.push(format!(
+                "mapping.trigger_threshold 0 is outside 1..255; using {DEFAULT_TRIGGER_THRESHOLD}"
+            ));
+            self.mapping.trigger_threshold = DEFAULT_TRIGGER_THRESHOLD;
         }
         self.mapping.touchpad.sanitize(&mut warn);
         self.esp.retain(|name, value| match key_by_name(name) {
@@ -713,6 +725,28 @@ mod tests {
         ] {
             assert!(joined.contains(needle), "{needle} not in\n{joined}");
         }
+        assert!(s.validate().is_ok(), "a loaded file is always valid");
+    }
+
+    #[test]
+    fn a_trigger_threshold_of_zero_is_refused_and_loads_as_the_default() {
+        // 0 would press ZL / ZR with the trigger at rest (`l2 >= 0`)
+        let mut s = Settings::default();
+        s.mapping.trigger_threshold = 0;
+        let err = s.validate().unwrap_err();
+        assert_eq!(err, SettingsError::TriggerThreshold(0));
+        assert!(err.to_string().contains("1..255"), "{err}");
+        for ok in [1, 30, 255] {
+            s.mapping.trigger_threshold = ok;
+            assert!(s.validate().is_ok(), "{ok}");
+        }
+        // the lenient loader falls back to the default and says so, the way it does for a deadzone
+        let (s, w) =
+            Settings::from_json_lenient(r#"{"mapping":{"trigger_threshold":0,"rumble":false}}"#);
+        assert_eq!(s.mapping.trigger_threshold, DEFAULT_TRIGGER_THRESHOLD);
+        assert!(!s.mapping.rumble, "the other fields stay");
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("mapping.trigger_threshold"), "{w:?}");
         assert!(s.validate().is_ok(), "a loaded file is always valid");
     }
 

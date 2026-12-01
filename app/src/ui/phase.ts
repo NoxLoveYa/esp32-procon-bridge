@@ -1,4 +1,4 @@
-import type { BridgeState, Phase } from "../api";
+import type { BridgeState } from "../api";
 import { playerNumber } from "./leds";
 
 /** What the bridge state means for the person, in one headline, one tone and one action (docs/APP-DESIGN.md section 10.3). */
@@ -12,10 +12,6 @@ export interface PhaseView {
   detail: string | null;
   tone: Tone;
   action: { kind: ActionKind; label: string } | null;
-  /** The one word of the title bar. */
-  word: string;
-  /** The dot of the title bar: the classes of `.dot`. */
-  dot: "" | "live" | "standby" | "warn" | "error";
 }
 
 export const HOLDERS = "Close the headless bridge, the PlatformIO monitor, the Arduino IDE or a flasher that uses it.";
@@ -23,41 +19,10 @@ export const HOLDERS = "Close the headless bridge, the PlatformIO monitor, the A
 export const STANDBY = "Standby: connect a controller to show up on the Switch";
 export const PAIR_STEPS = "on the Switch 2 open Controllers › Change Grip/Order, then press L + R";
 
-const WORDS: Record<Phase, string> = {
-  stopped: "Stopped",
-  searching: "Searching",
-  "link-open": "Connecting",
-  ready: "Ready",
-  streaming: "Streaming",
-  flashing: "Flashing",
-  detecting: "Detecting",
-  error: "Error",
-};
-
-function dotOf(phase: Phase): PhaseView["dot"] {
-  switch (phase) {
-    case "streaming": return "live";
-    case "ready": return "standby";
-    case "searching":
-    case "link-open":
-    case "detecting":
-    case "flashing": return "warn";
-    case "error": return "error";
-    default: return "";
-  }
-}
-
 const act = (kind: ActionKind, label: string) => ({ kind, label });
 
 export function describe(b: BridgeState): PhaseView {
-  const view = (headline: string, tone: Tone, action: PhaseView["action"], detail: string | null = null): PhaseView => ({
-    headline,
-    detail,
-    tone,
-    action,
-    word: WORDS[b.phase],
-    dot: dotOf(b.phase),
-  });
+  const view = (headline: string, tone: Tone, action: PhaseView["action"], detail: string | null = null): PhaseView => ({ headline, detail, tone, action });
 
   // The port is released while espflash reads the chip, whether the bridge runs or not.
   if (b.phase === "detecting") return view("Reading the chip of the board: the ESP32 restarts", "busy", null);

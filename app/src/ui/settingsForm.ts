@@ -1,11 +1,11 @@
-import type { BridgeState, ConfigKeyDef, Settings } from "../api";
+import type { ConfigKeyDef } from "../api";
 import { validateTouchSetting } from "./touchForm";
 
 /**
- * What the Settings section needs that has no React in it: turning typed text into a number, checking a value against the fixed
- * mapping ranges and the ESP32 key table, and the rows of the ESP32 link made from that table. The ESP32 keys come from the
- * schema (`get_config_schema`), never from code here: a key the firmware adds later is one more row and needs no change.
- * Rust checks every value again (`set_settings`); these checks give the answer before anything is sent.
+ * What the settings drawer needs that has no React in it: turning typed text into a number, and checking a value against the fixed
+ * mapping ranges and the ESP32 key table. The ESP32 keys come from the schema (`get_config_schema`), never from code here: a key the
+ * firmware adds later is one more row and needs no change. Rust checks every value again (`set_settings`); these checks give the
+ * answer before anything is sent.
  */
 
 /** The ranges that are not in the schema (docs/APP-DESIGN.md section 7.2): they mirror `Settings` in Rust. */
@@ -13,7 +13,8 @@ export const DEADZONE_MAX = 0.9;
 export const DEADZONE_STEP = 0.01;
 /** The largest value the slider offers: the highest multiple of the step below `DEADZONE_MAX`. */
 export const DEADZONE_TOP = 0.89;
-export const THRESHOLD_MIN = 0;
+/** 0 is refused: `l2 >= 0` would hold ZL / ZR with the trigger at rest (`bridge-core` `Settings::validate`). */
+export const THRESHOLD_MIN = 1;
 export const THRESHOLD_MAX = 255;
 
 export type Parsed = { ok: true; value: number } | { ok: false; error: string };
@@ -85,53 +86,4 @@ export function validateSetting(path: string, value: unknown, schema: readonly C
     return null;
   }
   return null;
-}
-
-export type Reply = BridgeState["config"][number]["reply"];
-
-/** The label of a value of a key: the option's label, else the number. */
-export function valueLabel(def: ConfigKeyDef, value: number): string {
-  return def.options.find(([v]) => v === value)?.[1] ?? String(value);
-}
-
-export function replyText(reply: Reply): string {
-  switch (reply) {
-    case "applied": return "applied";
-    case "rejected": return "rejected by the ESP32";
-    case "no-reply": return "no reply (older firmware?)";
-    default: return "not sent yet";
-  }
-}
-
-/** When a change takes effect, from `ConfigKeyDef.applies`. */
-export function appliesText(applies: ConfigKeyDef["applies"]): string {
-  switch (applies) {
-    case "immediately": return "Applies at once.";
-    case "next-connection": return "Applies the next time the ESP32 connects to the Switch.";
-    case "immediately-if-possible": return "Applies at once when the Switch connection allows it, else on the next connection.";
-  }
-}
-
-export interface EspRow {
-  def: ConfigKeyDef;
-  /** The value the user set, or null: the firmware keeps its own default. */
-  set: number | null;
-  /** The value the ESP32 says it uses (from STATS), null when not connected. */
-  reported: number | null;
-  reply: Reply;
-}
-
-/** One row per key of the schema, in the schema's order, joined with what the user set and what the bridge reports. */
-export function espRows(schema: readonly ConfigKeyDef[], settings: Pick<Settings, "esp">, config: BridgeState["config"] | undefined): EspRow[] {
-  return schema.map((def) => {
-    const c = config?.find((x) => x.key === def.name);
-    const set = settings.esp[def.name];
-    return { def, set: set === undefined ? null : set, reported: c?.reported ?? null, reply: set === undefined ? null : (c?.reply ?? null) };
-  });
-}
-
-/** The line under a row: what is in force. "Firmware default" when unset, with the value the ESP32 reports when known. */
-export function currentText(row: EspRow): string {
-  if (row.set === null) return row.reported === null ? "Firmware default" : `Firmware default: ${valueLabel(row.def, row.reported)}`;
-  return `Set to ${valueLabel(row.def, row.set)}`;
 }

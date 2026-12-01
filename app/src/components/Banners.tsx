@@ -2,7 +2,7 @@ import { useStore } from "../store";
 import { describe, type ActionKind, type PhaseView } from "../ui/phase";
 import { Icon } from "./Icon";
 
-/** What each action of the headline does. "Flash firmware" opens the Firmware section; "Pair…" asks first (the Switch card). */
+/** What each action of a headline does. "Flash firmware" opens the Firmware tab; "Pair…" asks first (the pairing dialog). */
 export function runAction(kind: ActionKind): void {
   const s = useStore.getState();
   switch (kind) {
@@ -10,7 +10,7 @@ export function runAction(kind: ActionKind): void {
     case "stop": return void s.stop();
     case "retry": return void s.retry();
     case "pair":
-      s.setSection("overview");
+      s.setSection("live");
       return s.askPair(true);
     case "cancel-pair": return void s.cancelPair();
     case "flash": return s.setSection("firmware");
@@ -18,7 +18,7 @@ export function runAction(kind: ActionKind): void {
 }
 
 /** The progress line of a flash under its headline: stage, segment and a bar (an unknown total is an indeterminate bar). */
-function FlashBar() {
+export function FlashBar() {
   const flash = useStore((s) => s.flash);
   const known = flash !== null && flash.total > 0;
   const pct = known ? Math.min(100, Math.round((flash.done / flash.total) * 100)) : 0;
@@ -27,7 +27,7 @@ function FlashBar() {
       <small className="dim">
         {flash ? `${flash.stage}${flash.segment ? ` · ${flash.segment}` : ""}${known ? ` · ${pct}%` : ""}` : "starting…"}
       </small>
-      <span className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={known ? pct : undefined}>
+      <span className="progress" role="progressbar" aria-label="Flash progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={known ? pct : undefined}>
         <span className={known ? "" : "indeterminate"} style={known ? { width: `${pct}%` } : undefined} />
       </span>
     </span>
@@ -52,23 +52,16 @@ function Banner({ view, flashing }: { view: PhaseView; flashing?: boolean }) {
   );
 }
 
-/** The headline of the bridge state with its one action: always shown at the top of the Overview. */
-export function Headline() {
-  const bridge = useStore((s) => s.bridge);
-  if (!bridge) return null;
-  return <Banner view={describe(bridge)} flashing={bridge.phase === "flashing"} />;
-}
-
 /**
- * Problems under the title bar in every section but the Overview (which has the headline itself): a page-level error and
- * what is wrong with the bridge. A calm state (stopped, waiting, streaming) shows nothing here.
+ * Under the tab bar: a page-level error (dismissable) on every tab, and, on every tab but Live (whose status band says it itself), what is
+ * wrong with the bridge. A calm state (stopped, waiting, streaming) shows nothing here.
  */
 export function Banners() {
   const bridge = useStore((s) => s.bridge);
   const section = useStore((s) => s.ui.section);
   const error = useStore((s) => s.error);
   const dismiss = useStore((s) => s.dismissError);
-  const view = bridge && section !== "overview" ? describe(bridge) : null;
+  const view = bridge && section !== "live" ? describe(bridge) : null;
   const problem = view && (view.tone === "warn" || view.tone === "error") ? view : null;
   if (!error && !problem) return null;
   return (

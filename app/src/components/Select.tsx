@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useDescribedBy } from "./describe";
 import { Icon } from "./Icon";
 import { Popover } from "./Popover";
 
@@ -22,6 +23,7 @@ interface Props {
 /** A dropdown in the app's own style, replacing the browser's native <select> list. Keyboard: arrows, Home/End, Enter. */
 export function Select({ value, options, onChange, disabled, placeholder = "Select…", label }: Props) {
   const id = useId();
+  const describedBy = useDescribedBy();
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const list = useRef<HTMLDivElement>(null);
@@ -82,6 +84,7 @@ export function Select({ value, options, onChange, disabled, placeholder = "Sele
           role="combobox"
           className="select"
           aria-label={label}
+          aria-describedby={describedBy}
           aria-haspopup="listbox"
           aria-expanded={isOpen}
           aria-activedescendant={isOpen && active >= 0 ? `${id}-${active}` : undefined}

@@ -45,6 +45,15 @@ export function RawReport() {
   const hasPad = useLive((s) => s.live !== null);
   const shot = useShots(open);
 
+  // the raw report costs Rust work for every frame: leaving this screen (the group folds, the drawer closes) switches it off, so it
+  // is never built for a view nobody sees
+  useEffect(
+    () => () => {
+      if (useStore.getState().ui.rawOpen) useStore.getState().setRawOpen(false);
+    },
+    [],
+  );
+
   const rows: string[][] = [];
   if (shot) for (let i = 0; i < shot.bytes.length; i += ROW) rows.push(shot.bytes.slice(i, i + ROW));
 

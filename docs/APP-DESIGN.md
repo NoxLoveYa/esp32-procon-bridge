@@ -629,10 +629,12 @@ pub const CONFIG_KEYS: &[ConfigKeyDef] = &[
 pub const CFG_RESET: u8 = 0xFF;
 ```
 
-"Power saving" in the UI is key 0x04 (allow sniff). The firmware defaults are not copied into the app:
+"Bluetooth power saving" in the UI (the schema's label is "Power saving") is key 0x04 (allow sniff). The firmware defaults are not copied into the app:
 an unset key means "whatever the firmware's `config.h` says", so the other agent's new defaults apply
 without an app change. The UI shows the firmware's current value from STATS (offsets 16..22, and the
-effective gap at 24) when connected.
+effective gap at 24) when connected. The app's Connection profiles keep this: Lowest latency is "no key set" and
+Battery saver is "only `sniff: 1` set", so neither writes a firmware default into `settings.json`; the numbers
+`ui/profile.ts` holds (6 / 1 / 2 / 0) only fill in a value in force before the board has reported its own, and are never sent.
 
 `Settings` (Rust, serde, `#[serde(default)]`, validated and clamped on load and on every change):
 
@@ -640,7 +642,7 @@ effective gap at 24) when connected.
 pub struct Settings {
     pub version: u32,                                  // 1
     pub mapping: Mapping { layout: Layout /* positional | label */, deadzone: f64 /* 0 ≤ d < 0.9 */,
-                           trigger_threshold: u8 /* 0..255, default 30 */, rumble: bool /* default true */ },
+                           trigger_threshold: u8 /* 1..255, default 30; 0 is refused */, rumble: bool /* default true */ },
     pub esp: BTreeMap<String, u16>,                    // key name → value; absent = firmware default
     pub devices: Devices { port: Option<String> /* None = auto */, pad: Option<String> /* HID path, None = auto */,
                            vidpid: Option<(u16, u16)>, format: Option<Format>, last_port: Option<PortId> },
@@ -772,7 +774,7 @@ Cam's window permissions only.
   bridge"/"Stop bridge", "Pair with a Switch…" (shows the window on the pairing card), "Quit". Left click
   shows. Tooltip and icon follow the phase, at most once per second: grey stopped, amber searching or
   waiting, teal streaming, red error (4 small icons in `icons/tray-*.png`).
-- `CloseRequested`: hide when `close_to_tray` (default true; the Settings popover says "Closing keeps
+- `CloseRequested`: hide when `close_to_tray` (default true; Settings › App says "Closing keeps
   the bridge running. Quit from the tray icon."), else exit. `RunEvent::Exit` → `bridge.shutdown()`
   (motors 0, ports closed, timer and priority restored). Settings are already on disk (Rust-owned), so no
   flush handshake with the page is needed.
@@ -867,18 +869,37 @@ export interface FlashProgress { stage: "connecting" | "erasing" | "writing" | "
 
 ### 10.1 Layout and screens
 
-Title bar (Better Cam `TitleBar` copy): status dot + "Procon Bridge" + phase text; Start/Stop button;
-Settings popover (Launch on Windows startup, Start the bridge automatically, Minimize to tray when
-closed, Keep measuring latency in the background); window buttons. A left nav rail (Better Cam
-`NavRail` style) with five sections; a footer stats line (Better Cam `Stats`):
-"Streaming · 250 Hz · est 2.71 ms · rtt 1.18 ms · refused 0".
+One controller, one ESP32 board, one Switch. The window is 1040 × 700 (minimum 820 × 560) and the
+live screen never scrolls the page ("B · Live stage" of the UI rework; the page's own scroll is off
+and only a panel may scroll inside itself).
+
+- **Title bar:** the logo, "Procon Bridge", a short "DualSense → Switch" summary, the **Bridge** switch
+  (`role="switch"`; it replaces Start and Stop and is disabled while a flash or a chip reading holds the
+  port), and the window buttons.
+- **Tab bar:** Live, Latency, Firmware, Log (a `tablist`; the arrow keys move between tabs) and, at the
+  right, the **Settings** button, which opens the drawer.
+- **Settings drawer:** 460 px, docked at the right of the tab's panel from a 980 px window upward, so the
+  live view stays visible and live beside it (`matchMedia("(max-width: 979px)")` says which). Below 980 px it
+  covers the panel as a modal dialog (`aria-modal="true"`): the panel behind it is `inert`, a click on the
+  scrim closes it, Tab stays inside it and Escape closes it. Docked it is not modal and Escape in it closes
+  it. It opens on the search field (on the group when `openSettings(group)` asked for one, which also scrolls
+  to it when the drawer is open already) and gives the focus back to the element that opened it, the
+  Settings button when that is gone. It is not saved open.
+- **Toast:** bottom left of the stage, and, with the drawer open, only in the room left of the drawer, so it
+  never covers the footer with "Reset all" and "Done". There is no footer: the numbers of the old stats line
+  live in the Latency card.
+- **Pairing dialog:** "Pair a new Switch?" (Pair / Cancel; Escape cancels) over the page, wherever the
+  question was asked from: the status band, the drawer, the tray. While it is open the rest of the app is
+  `inert`, Tab stays inside the dialog, Escape closes only the dialog (an open drawer stays open), and the
+  focus goes back to what had it. Both modal layers share `components/modal.ts` (a stack: the top one has
+  Tab and Escape).
 
 | Section | Content |
 |---|---|
-| Overview | Banners (section 10.3). Device strip: Controller card (name, VID:PID, USB/Bluetooth, IMU calibration device/nominal, rumble yes/no, hint), ESP32 card (port, firmware version, link state), Switch card (STATUS steps 0→4, player LED dots from the STATUS byte: solid = low nibble, flashing = high nibble, Pair button). Live view: pad diagram (buttons light up, Switch label under each per layout), two stick plots (raw PS position and the Switch 12-bit position with the deadzone circle), L2/R2 bars with the trigger threshold mark, gyro bars (deg/s) and accel vector (G) of the newest sample, "IMU stalled (gyro 0)" badge, pad rate. "Raw report" expander (hex, changed bytes) for unknown adapters. Mini latency: est and a 60 s sparkline |
-| Latency | Number tiles (pad rate and interval, PC avg/max, RTT avg/min/max and 1-way, ESP32 wait avg/max, enqueue avg/max, sniff interval, gap and effective gap with the `(eff N!)` warning, refused/s, bad writes, est with the "lower bound, not end-to-end" note); canvas time series over 2 min (est, RTT, PC max, ESP32 wait, refused as bars); "Copy summary" (Python summary text) and "Reset" |
-| Settings | Mapping: layout (segmented: Positional / Label, with the table from `pc/README.md`), deadzone slider 0–0.89 step 0.01, trigger threshold 0–255, rumble toggle (disabled with "no motors" for the Omega). ESP32 link (rendered from `get_config_schema`): report gap, send mode, gyro scaling, power saving (sniff); each row shows "firmware default" or the set value, the value the ESP32 reports, the last reply (applied / rejected / no reply), and a reset-to-default link; "Reset ESP32 to its defaults". Devices (advanced, collapsed): port picker, controller picker, VID:PID and layout override |
-| Firmware | Bundled version, device version, Flash bundled firmware, Flash from file…, "Erase pairing and settings" checkbox (off), progress bar with stage, the BOOT/EN hint on a sync failure; disabled while a flash runs |
+| Live | **Status band:** the headline of section 10.3 with its one action (problems and the standby sentence come through it; a streaming bridge says "Playing on the Switch"), the player lights (solid = low nibble of the STATUS byte, flashing = high nibble), and the chain controller → ESP32 board → Switch with a name and two short state lines each (the USB id, chip and BD address are tooltips). **Live controller card:** `PadDiagram` (buttons light up, the Switch label under each per the face-button setting; it scales to the card through its viewBox), both stick plots (raw PS position and the Switch 12-bit position, with the dead zone circle), L2/R2 bars with the press point mark, the touchpad plot (in a narrow space), the motion-sensor line ("calibrated by the controller" or "standard values", "stalled: gyro reads 0" as a badge) and the pad rate. **Right column:** Latency (the estimate big, a 60 s sparkline, round trip / this PC / board), Touchpad (the "Touchpad does" choice, the finger plot, the curve and sensitivity, "Finger now: 62 % → push 44 %") and Quick settings (face buttons, stick dead zone; "All settings" opens the drawer). With the drawer docked the right column goes: the touchpad moves under the controller and the band's chain gives way to the latency number. A short window (under 640 px) drops the Quick card and draws smaller sticks |
+| Latency | Ten number tiles in two rows (pad rate and interval, PC avg/max, RTT avg/min/max and 1-way, ESP32 wait avg/max, enqueue avg/max, sniff interval, gap and effective gap with the back-off warning, refused/s, bad writes, est with the "lower bound, not end-to-end" note); canvas time series over 1 or 2 min (est, RTT, PC max, ESP32 wait, refused as bars); "Copy summary" (Python summary text) and "Reset" |
+| Settings | The drawer, section 10.5. Every setting of the old Mapping, Touchpad, ESP32 link and Devices cards, the Board card's override and "Detect board", and the four app preferences of the old title-bar menu are in it |
+| Firmware | Board (name and where it came from, what espflash read; "Change board or detect it…" opens Settings, Hardware), Firmware (bundled version, image, on the board, chip, BD address, image table), Flash the ESP32 (bundled or from a file, "Erase pairing and settings" off by default with its confirm), flash progress with the BOOT/EN hint on a sync failure; flashing is disabled while a flash runs. Two columns, so it fits without scrolling |
 | Log | Last 500 lines, filter esp32/app, Copy, Open logs folder |
 
 ### 10.2 Store
@@ -889,18 +910,22 @@ interface State {
   bridge: BridgeState | null;            // bridge-state
   settings: Settings | null;             // get_settings / set_settings
   schema: ConfigKeyDef[];                // get_config_schema
-  draft: Partial<Settings>;              // edits being typed; validated before set_settings
-  fieldErrors: Record<string, string>;
+  draft: Partial<Settings>;              // edits not yet sent; validated (ui/settingsForm.ts) before they are kept
   autostart: boolean;
   firmware: { bundled: FirmwareManifest | null; device: string | null } | null;
   flash: FlashProgress | null;
-  ui: { section: "overview" | "latency" | "settings" | "firmware" | "log"; rawOpen: boolean; graphSpan: 60 | 120 };
+  ui: { section: "live" | "latency" | "firmware" | "log"; rawOpen: boolean; graphSpan: 60 | 120;
+        drawer: boolean; advanced: boolean; groups: Partial<Record<GroupId, boolean>> };  // saved but rawOpen and drawer
   error: string | null; notice: string | null; noticeSeq: number;
   init(): Promise<void>;                  // listeners, get_state, get_settings, schema, autostart, firmware_info
   start(): Promise<void>; stop(): Promise<void>; pair(): Promise<void>;
-  editSetting(path: string, value: unknown): void; resetEspKey(name: string): void; resetEsp(): Promise<void>;
+  editSetting(path: string, value: unknown): string | null;  // the sentence of what is wrong, or null; a refused value changes nothing
+  commitSettings(): Promise<boolean>;                         // false when Rust refused what was sent (its sentence is the notice)
+  resetEspKey(name: string): void; resetEsp(): Promise<void>;
   flashBundled(eraseNvs: boolean): Promise<void>; flashFile(eraseNvs: boolean): Promise<void>;
-  setAutostart(on: boolean): Promise<void>; setSection(s: State["ui"]["section"]): void;
+  setAutostart(on: boolean): Promise<void>; resetAll(): Promise<void>; setSection(s: State["ui"]["section"]): void;
+  setDrawer(open: boolean): void; openSettings(group?: GroupId): void;
+  setAdvanced(on: boolean): void; setGroupOpen(id: GroupId, open: boolean): void;
 }
 export const useLive = create<{ live: LiveFrame | null }>(() => ({ live: null }));          // 30 Hz
 export const useLatency = create<{ seconds: LatencySecond[] }>(() => ({ seconds: [] }));    // ring of 120
@@ -908,9 +933,18 @@ export const useLog = create<{ lines: LogLine[] }>(() => ({ lines: [] }));      
 ```
 
 Settings edits go through `ui/settingsForm.ts` (pure): parse, validate against the schema and the fixed
-mapping ranges (deadzone `0 ≤ d < 0.9`, threshold `0..255`, ESP32 keys `min..max` from the schema),
-then `set_settings` with a 250 ms debounce for sliders. Rust validates again and its answer replaces the
-store copy.
+mapping ranges (deadzone `0 ≤ d < 0.9`, threshold `1..255`, ESP32 keys `min..max` from the schema),
+then `set_settings` with a 250 ms debounce for sliders. The store calls the validator itself; no component
+installs it. Rust validates again (a threshold of 0 is refused there too, and a settings file with 0 loads as
+30) and its answer replaces the store copy. **Reset all…** runs its steps in order (the settings, the board's
+keys, the port, the controller, the board type), stops at the first one that fails and names it in the
+notice; "back to their defaults" is only said when all of them went through. The UI-only state (`ui`) is in `localStorage` (`procon-bridge`): the tab, the graph span, "Show
+advanced" and the groups the person opened or closed. A part of it that is not what it should be, or a tab
+of an older layout, loads as the default.
+
+A selector must give the same value for the same state: `useStore((s) => s.firmware?.boards ?? [])` made a
+new array on every read while `firmware` was null, and React stopped the Firmware tab with "Maximum update
+depth exceeded". The boards come through `selectBoards` (one constant for "none").
 
 Graphs: `components/TimeSeries.tsx` draws on a `<canvas>` with device-pixel-ratio scaling. It subscribes to
 `useLatency` with `useLatency.subscribe` and redraws in `requestAnimationFrame`, without React re-renders.
@@ -940,12 +974,55 @@ Axis scaling in `ui/graph.ts` (pure, tested). Stick plots: canvas the same way f
 ### 10.4 Files
 
 `src/main.tsx`, `App.tsx`, `api.ts`, `store.ts`, `mock.ts` (dev-only fake backend used when the page runs
-outside Tauri, so the UI can be built and reviewed without hardware), `styles.css` (Better Mic/Cam tokens
-and title bar), `components/{TitleBar, NavRail, Banners, Footer, Toast, Popover, Select, ToggleRow,
-NumberField, Slider, Segmented, ControllerCard, EspCard, SwitchCard, PlayerLeds, PadDiagram, StickPlot,
-TriggerBar, ImuBars, RawReport, LatencyTiles, TimeSeries, SettingsPanel, ConfigRow, DevicesPanel,
-FirmwarePanel, LogPanel}.tsx`, `ui/{phase, format, settingsForm, graph, ring, leds}.ts` with
-`*.test.ts`, `store.test.ts`.
+outside Tauri, so the UI can be built and reviewed without hardware), `styles.css` (the dark tokens: teal
+accent `#2ee6d6`, violet `#9b8cff` for the touchpad, amber for Advanced, 14 px cards),
+`components/{TitleBar, Tabs, Banners, StatusBand, LiveView, PairDialog, SettingsDrawer, Toast, Popover,
+Select, Switch, ToggleRow, NumberField, Slider, Segmented, PlayerLeds, PadDiagram, StickPlot, TouchpadPlot,
+CurveEditor, TriggerBar, ImuBars, RawReport, Sparkline, LatencyPanel, LatencyTiles, TimeSeries,
+FirmwarePanel, LogPanel}.tsx`, `components/{modal, useMedia, describe}.ts` (the modal layers' keyboard, the
+media query hook, the help line a control is described by), `components/settings/{Row, controls,
+ControlsGroup, TouchpadGroup, SwitchGroup, ConnectionGroup, HardwareGroup, AppGroup}.tsx`,
+`ui/{phase, live, profile, settingsCatalog, format, settingsForm, touchForm, touchCurve, graph, ring,
+leds, log, flash, pad, padArt, spark}.ts` with `*.test.ts`, `store.test.ts`, `panels.test.ts`.
+
+### 10.5 The settings drawer
+
+Seven groups; **Advanced** ones are tagged with an amber badge and hidden until "Show advanced" is on. A
+group opens and closes with its heading (a button with `aria-expanded`) and remembers it; Controls and
+Touchpad start open. A search box over every setting's label, help text and old name ("gap", "sniff",
+"report gap", "gyro scaling", "deadzone", "rumble"…) filters the rows and the groups (`ui/settingsCatalog.ts`,
+pure, tested). While a search runs every group with a match is open, and a match that only exists in an
+Advanced group says so and offers "Show advanced". Everything applies at once and is saved (the store's
+debounce); the footer says "Saved as you go". **Reset all…** asks first, then sets every mapping,
+touchpad, board, hardware and app setting to its default (not the Windows startup entry).
+
+| Group | Settings (label: control) |
+|---|---|
+| Controls | Face buttons: By position / By letter. Stick dead zone: 0.00–0.89. Trigger press point: the slider runs over the stored byte 1–255 (step 1) and only its text says "12 %" (`aria-valuetext` too), so no value drifts; 0 is refused, because `l2 >= 0` would hold ZL / ZR with the trigger at rest, and the drawing and the trigger bars use the same `>=` as Rust. Vibration: switch (off and disabled with "no motors" on the Omega receiver) |
+| Touchpad | Touchpad does: Capture button / Moves left stick / Moves right stick (the one control for `mode` and `stick`). Only while it moves a stick: Response: Straight / Gentle start / S-curve / Custom with the live curve plot, Sensitivity: 0.10×–10× |
+| Touchpad fine-tune (Advanced) | Curve strength, Ignore slow slides, Max stick push, Smoothing, Glide after lift, Mix with the real stick (Add / Stronger wins), Invert up/down, Touchpad press (Capture / Press stick / Nothing), Reset touchpad settings. Only while the touchpad moves a stick |
+| Switch & pairing | The Switch's state and the player lights, "Pair a new Switch…" (asks "forget the paired Switch?") or "Cancel pairing" |
+| Connection (Advanced) | Connection profile, then Send interval (`gap`), Send timing (`mode`), Gyro speed fix (`gyro`), Bluetooth power saving (`sniff`), one status line of what the board did with them, "Reset the board…" (with its confirm). A key the firmware adds later is one more row from the schema |
+| Hardware (Advanced) | ESP32 port, Controller, USB id override, Report format, Board type with "Detect board" (asks first while streaming), Controller diagnostics (raw report, motion sensor values) |
+| App | Start with Windows, Start the bridge when the app starts, Keep running in the tray when closed, and (Advanced) Measure latency while the window is hidden |
+
+**Connection profile** is not a setting. `ui/profile.ts` works it out from which of the four board keys
+are set, never from copies of the firmware's defaults: **Lowest latency** is no key set (the board's own
+defaults apply), **Battery saver** is only `sniff: 1` set, anything else is **Custom** (shown only then, and
+not a choice). Picking Lowest latency removes all four `esp.<key>` entries, picking Battery saver sets
+`sniff` to 1 and removes the other three, in one `set_settings`; `settings.json` has no new field. Until
+the board has reported its own value for every key that is not set (not linked, no reply yet) the profile
+reads "Lowest latency (assumed)", and a key the board rejected replaces the folded group's summary with a
+warning. Each of the four values shows the one in force; one nobody set says "board default", one that is
+set has a **Use board default** link that removes only that key (`resetEspKey`). The arrow keys of the
+profile control step over Custom.
+
+Keyboard and screen reader: each setting's help line is the `aria-describedby` of its control, a group
+heading names its body with `aria-controls` only while the body is drawn, only the open tab's panel is named
+by `aria-controls`, the panel is an inner `role="tabpanel"` (not the `<main>`), the three chain nodes of the
+status band take the focus and carry their detail as hidden text, and only the headline of the band is a live
+region (the flash progress under it is not announced at every step). A number field (Send interval) sends on
+Enter, on leaving it, or when it goes away with a valid value in it, never on the way to the number.
 
 Tests run with `npm test` → `scripts/run-tests.mjs` (esbuild bundle per `*.test.ts`, run with node, plain
 `node:assert`), the same tooling Better Cam uses, without the long hand-written script line.
@@ -1226,7 +1303,7 @@ FirmwarePanel, LogPanel`, `src/ui/{graph, settingsForm}.ts` + tests. May add sec
 `App.tsx` (append only, the WP6 file keeps its structure).
 
 Acceptance: same four npm commands as WP6, all exit 0; tests cover settings validation (every schema
-range edge, deadzone 0.9 rejected, threshold 256 rejected) and graph scaling.
+range edge, deadzone 0.9 rejected, threshold 0 and 256 rejected) and graph scaling.
 
 ### WP8: `firmware-flash` crate and staging script
 

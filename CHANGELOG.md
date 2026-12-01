@@ -20,8 +20,47 @@ All notable changes to this project are documented here. The format follows
   too and, after 10 s, the firmware restarts; a link that opens in standby is released at once with no STATUS 3; the
   firmware build refuses `PROCON_HOST_IDLE_MS` between 1 and 499. See `docs/PROTOCOL.md`, "Firmware behaviour: host
   presence and standby".
-- App: the overview reads "Standby: connect a controller to show up on the Switch" when the bridge runs, the ESP32
+- App: the live screen reads "Standby: connect a controller to show up on the Switch" when the bridge runs, the ESP32
   reports STATUS 0 and no controller is open. (The app already sent INPUT only while a controller is open.)
+- App: the window is redrawn as a live stage. The title bar has the app name, a "DualSense → Switch" summary and a
+  **Bridge** switch (it replaces Start and Stop). Top tabs (Live, Latency, Firmware, Log) replace the nav rail and the
+  footer goes. **Live** fits the window without scrolling: a status band (the headline, the player lights and the
+  chain controller → ESP32 board → Switch), the controller large with its sticks and triggers, and a column with
+  Latency, Touchpad and Quick settings. A **Settings** drawer docks at the right (it overlays in a window under 980 px)
+  and the live view stays live beside it. It has a search over the settings' names, help and old names ("gap",
+  "sniff"…), seven folding groups that remember if they are open (Controls, Touchpad, Touchpad fine-tune, Switch &
+  pairing, Connection, Hardware, App), "Show advanced" for the three Advanced groups, and "Reset all…". Settings
+  have plain names and one line of help: the touchpad has one "Touchpad does" choice (Capture button, Moves left
+  stick, Moves right stick), the trigger press point is shown in %, and the four board values are "Send interval",
+  "Send timing", "Gyro speed fix" and "Bluetooth power saving" under a **Connection profile** (see below; no new
+  field in `settings.json`). The port, controller, USB id, report format and board type with "Detect board" are in
+  Settings › Hardware, and the app preferences of the title-bar menu are in Settings › App. The mock backend now
+  reports the firmware's real defaults (gap 6, send mode 1, gyro 2, sniff 0).
+- App: the **Connection profile** names which board values you set, and never copies the firmware's defaults into
+  `settings.json`. **Lowest latency** is nothing set (the board's own defaults, which also follow a firmware update),
+  **Battery saver** is only Bluetooth power saving set, **Custom** appears when any other value is set. Picking a profile
+  clears the other values. Each value shows the one in force with "board default" under it; a value you set has a
+  **Use board default** link that clears only that one. Without a link to the board (or before it has reported its own
+  values) the profile reads "Lowest latency (assumed)", and a value the board rejected shows as a warning on the
+  folded Connection group.
+- App: the USB id and the BD address are no longer on the live screen: the USB id is the tooltip (and hidden text for
+  the keyboard) of the controller in the status band, and the chip and BD address are the tooltip of the board there
+  and a line of the Firmware tab.
+- App: the Send interval field sends when you press Enter or leave it, not on every digit (typing 12 no longer sends 1
+  first). A settings drawer in a window under 980 px is a modal dialog (the page behind is inert, a click outside closes
+  it, Tab stays inside), and the pairing dialog traps Tab, makes the rest of the app inert and gives the focus back.
+
+### Fixed
+
+- App and Rust core: a trigger press point of 0 is refused. It held ZL / ZR at all times (`l2 >= 0`), because the
+  "0 %" end of the slider was a valid value. The slider now runs over the stored value 1..255 (shown as 1 to 100 %), so
+  no position drifts when it is moved and the default 30 is always reachable; `set_settings` rejects 0, a settings
+  file with 0 loads as 30 (with a warning in the log), and the controller drawing and the trigger bars use the same
+  `>=` as the bridge.
+- App: "Reset all…" said "All settings are back to their defaults" even when a step had failed. It stops at the first
+  step that fails and names it. The raw controller report is switched off again when its section is closed.
+- App: the Firmware tab crashed on the mock backend (and with no firmware answer yet) with "Maximum update depth
+  exceeded" in the board card: a selector made a new empty list on every read. It uses one constant now.
 
 ## [0.4.0] - 2026-12-01
 

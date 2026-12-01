@@ -375,12 +375,10 @@ export const api = {
   pair: () => call<void>("pair"),
   /** Not in section 9.1: ends a pairing attempt (the "Cancel" of the discoverable state). */
   cancelPair: () => call<void>("cancel_pair"),
-  requestStatus: () => call<void>("request_status"),
   getSettings: () => call<Settings>("get_settings"),
   setSettings: (settings: Settings) => call<Settings>("set_settings", { settings }),
   resetEspConfig: () => call<void>("reset_esp_config"),
   getConfigSchema: () => call<ConfigKeyDef[]>("get_config_schema"),
-  listDevices: () => call<{ pads: PadInfo[]; ports: PortInfo[] }>("list_devices"),
   selectPort: (id: string | null) => call<void>("select_port", { id }),
   selectPad: (id: string | null) => call<void>("select_pad", { id }),
   /** The board override; `null` = automatic. An id the registry does not offer is refused with a sentence. */
@@ -394,7 +392,6 @@ export const api = {
   flashFirmware: (source: FlashSource, eraseNvs: boolean) => call<void>("flash_firmware", { source, erase_nvs: eraseNvs }),
   getAutostart: () => call<boolean>("get_autostart"),
   setAutostart: (on: boolean) => call<void>("set_autostart", { on }),
-  launchedAtStartup: () => call<boolean>("launched_at_startup"),
   openLogsFolder: () => call<void>("open_logs_folder"),
   /** Not in section 9.1: the last 500 log lines (oldest first), so a page opened late still shows them; read before the events. */
   getLog: () => call<LogLine[]>("get_log"),

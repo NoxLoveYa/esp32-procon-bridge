@@ -6,15 +6,10 @@ import { curveProblem } from "../ui/touchForm";
 import { NumberField } from "./NumberField";
 import { ACCENT, DIM, LINE, useCanvas } from "./useCanvas";
 
-const SIZE = 240;
-/** The plot's margin and side inside the canvas: speed runs left to right and deflection bottom to top, both 0 to 1. */
+/** The plot's margin inside the canvas: speed runs left to right and deflection bottom to top, both 0 to 1. */
 const PAD = 12;
-const SIDE = SIZE - 2 * PAD;
 const WARN = "rgba(255,184,77,0.7)";
 const CURVE_PATH = "mapping.touchpad.curve";
-
-const sx = (n: number) => PAD + n * SIDE;
-const sy = (v: number) => PAD + SIDE - v * SIDE;
 
 /**
  * The response curve: finger speed (left to right, 1 = full-scale speed at this sensitivity) against the stick deflection the touchpad
@@ -25,7 +20,10 @@ const sy = (v: number) => PAD + SIDE - v * SIDE;
  * 0.01 (Shift: 0.1), Enter adds a point after it, Delete or a right click removes it. Double-click on the plot adds a point. The end
  * points move in y only. The table under the plot is the same editor in numbers.
  */
-export function CurveEditor() {
+export function CurveEditor({ size: SIZE = 240 }: { size?: number }) {
+  const SIDE = SIZE - 2 * PAD;
+  const sx = (n: number) => PAD + n * SIDE;
+  const sy = (v: number) => PAD + SIDE - v * SIDE;
   const cfg = useStore((s) => s.settings?.mapping.touchpad ?? null);
   const editSetting = useStore((s) => s.editSetting);
   const box = useRef<HTMLDivElement>(null);
@@ -210,7 +208,7 @@ export function CurveEditor() {
           );
         })}
       </div>
-      <div className="curve-axes dim small">
+      <div className="curve-axes dim small" style={{ width: SIZE }}>
         <span>finger speed →</span>
         <span>↑ stick</span>
       </div>

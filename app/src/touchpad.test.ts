@@ -20,8 +20,7 @@ const { useTransport, api } = await import("./api");
 const { MockBackend, transportOf, defaultSettings } = await import("./mock");
 const { MockTouch, scriptFinger, combineSticks, touchBytes } = await import("./mockTouch");
 const store = await import("./store");
-const { useStore, useLive, useLatency, useLog, teardown, setSettingsValidator } = store;
-const { validateSetting } = await import("./ui/settingsForm");
+const { useStore, useLive, useLatency, useLog, teardown } = store;
 const { defaultTouchpad } = await import("./ui/touchForm");
 const { PAD_H, PAD_W } = await import("./ui/touchCurve");
 
@@ -164,7 +163,7 @@ async function boot(scenario: ConstructorParameters<typeof MockBackend>[0] = {})
   useLive.setState({ live: null });
   useLatency.setState({ seconds: [] });
   useLog.setState({ lines: [] });
-  useStore.setState({ bridge: null, settings: null, schema: [], draft: {}, fieldErrors: {}, flash: null, notice: null, error: null, pairAsk: false });
+  useStore.setState({ bridge: null, settings: null, schema: [], draft: {}, flash: null, notice: null, error: null, pairAsk: false, drawerTarget: null });
   const mock = new MockBackend({ drive: false, ...scenario });
   mock.touch.script = false;
   useTransport(transportOf(mock));
@@ -172,7 +171,6 @@ async function boot(scenario: ConstructorParameters<typeof MockBackend>[0] = {})
   return mock;
 }
 
-setSettingsValidator(validateSetting);
 let mock = await boot();
 assert.deepEqual(state().settings?.mapping.touchpad, defaultTouchpad(), "the settings start with the design's defaults");
 assert.deepEqual(defaultSettings().mapping.touchpad, defaultTouchpad());
@@ -292,17 +290,13 @@ mock.invoke = (cmd: string, args?: Record<string, unknown>) => {
   if (cmd === "set_settings") calls.push(cmd);
   return invoke(cmd, args);
 };
-state().editSetting("mapping.touchpad.sensitivity", 12);
-assert.equal(state().fieldErrors["mapping.touchpad.sensitivity"], "touchpad.sensitivity must be 0.1..10, got 12", "Rust's own sentence");
+assert.equal(state().editSetting("mapping.touchpad.sensitivity", 12), "touchpad.sensitivity must be 0.1..10, got 12", "Rust's own sentence");
 assert.equal(state().settings?.mapping.touchpad.sensitivity, 1, "the value is not taken");
-state().editSetting("mapping.touchpad.curve", { kind: "custom", points: [[0, 0], [0.5, 0.8], [0.6, 0.4], [1, 1]] });
-assert.equal(state().fieldErrors["mapping.touchpad.curve"], "touchpad.curve: custom point y values must not decrease");
-state().editSetting("mapping.touchpad.release_ms", 5000);
-assert.ok(state().fieldErrors["mapping.touchpad.release_ms"]);
+assert.equal(state().editSetting("mapping.touchpad.curve", { kind: "custom", points: [[0, 0], [0.5, 0.8], [0.6, 0.4], [1, 1]] }), "touchpad.curve: custom point y values must not decrease");
+assert.ok(state().editSetting("mapping.touchpad.release_ms", 5000));
 await tick(store.SETTINGS_DEBOUNCE_MS + 60);
 assert.equal(calls.length, 0, "nothing was sent for any of them");
-state().editSetting("mapping.touchpad.sensitivity", 3);
-assert.equal(state().fieldErrors["mapping.touchpad.sensitivity"], undefined, "a good value clears the sentence");
+assert.equal(state().editSetting("mapping.touchpad.sensitivity", 3), null, "a good value is accepted");
 // the backend refuses too (a page with an older or no validator): a toast with its sentence, and the page's copy goes back
 {
   const bad = JSON.parse(JSON.stringify(mock.settings)) as typeof mock.settings;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import type { BridgeState, ConfigKeyDef } from "../api";
-import { DEADZONE_STEP, DEADZONE_TOP, appliesText, currentText, espRows, parseNumberText, parseVidPid, rangeText, replyText, validateSetting, valueLabel } from "./settingsForm";
+import type { ConfigKeyDef } from "../api";
+import { DEADZONE_STEP, DEADZONE_TOP, THRESHOLD_MAX, THRESHOLD_MIN, parseNumberText, parseVidPid, rangeText, validateSetting } from "./settingsForm";
 
 // The shape `get_config_schema` returns (the Rust ConfigKeyDef: options as [value, label] pairs, applies as a kebab-case word).
 const def = (over: Partial<ConfigKeyDef> & Pick<ConfigKeyDef, "id" | "name" | "min" | "max">): ConfigKeyDef => ({
@@ -41,8 +41,11 @@ bad("mapping.deadzone", "0.1");
 bad("mapping.deadzone", null);
 bad("mapping.deadzone", undefined);
 
-// --- trigger threshold: whole 0..255 ------------------------------------------------------------------------------------------
-ok("mapping.trigger_threshold", 0);
+// --- trigger threshold: whole 1..255 (0 would hold ZL / ZR at rest: `l2 >= 0`) -------------------------------------------------------
+assert.deepEqual([THRESHOLD_MIN, THRESHOLD_MAX], [1, 255]);
+bad("mapping.trigger_threshold", 0);
+assert.match(validateSetting("mapping.trigger_threshold", 0, SCHEMA)!, /from 1 to 255/, "the sentence says why");
+ok("mapping.trigger_threshold", 1);
 ok("mapping.trigger_threshold", 30);
 ok("mapping.trigger_threshold", 255);
 bad("mapping.trigger_threshold", 256);
@@ -111,10 +114,6 @@ ok("esp.rssi_floor", 90, NEXT);
 bad("esp.rssi_floor", 9, NEXT);
 bad("esp.rssi_floor", 91, NEXT);
 bad("esp.rssi_floor", 10, SCHEMA); // before the schema has it, it is not a setting
-const rows = espRows(NEXT, { esp: { rssi_floor: 40 } }, []);
-assert.equal(rows.length, 5, "one row per key of the schema");
-assert.equal(rows[4].def.name, "rssi_floor");
-assert.equal(rows[4].set, 40);
 
 // --- number text ------------------------------------------------------------------------------------------------------------
 assert.deepEqual(parseNumberText("42", true), { ok: true, value: 42 });
@@ -148,7 +147,8 @@ const typed = (text: string, path: string, integer: boolean) => {
   const p = parseNumberText(text, integer);
   return p.ok ? validateSetting(path, p.value, SCHEMA) : p.error;
 };
-assert.equal(typed("256", "mapping.trigger_threshold", true), "The trigger threshold must be a whole number from 0 to 255.", "threshold 256 is rejected");
+assert.equal(typed("256", "mapping.trigger_threshold", true), "The trigger threshold must be a whole number from 1 to 255.", "threshold 256 is rejected");
+assert.equal(typed("0", "mapping.trigger_threshold", true), "The trigger threshold must be a whole number from 1 to 255.", "threshold 0 is rejected");
 assert.equal(typed("255", "mapping.trigger_threshold", true), null);
 assert.match(typed("0.9", "mapping.deadzone", false)!, /below 0.9/, "deadzone 0.9 is rejected");
 assert.equal(typed("0,89", "mapping.deadzone", false), null);
@@ -172,34 +172,7 @@ for (const [text, value] of [["054C:0CE6", [0x054c, 0x0ce6]], ["1:2", [1, 2]]] a
   assert.ok(p.ok && validateSetting("devices.vidpid", p.value, SCHEMA) === null && JSON.stringify(p.value) === JSON.stringify(value));
 }
 
-// --- rows, labels, texts ----------------------------------------------------------------------------------------------------
-const config: BridgeState["config"] = [
-  { key: "gap", desired: 12, reported: 12, reply: "applied" },
-  { key: "mode", desired: null, reported: 0, reply: null },
-  { key: "gyro", desired: 2, reported: 1, reply: "rejected" },
-  { key: "sniff", desired: null, reported: null, reply: null },
-];
-const r = espRows(SCHEMA, { esp: { gap: 12, gyro: 2 } }, config);
-assert.deepEqual(r.map((x) => x.def.name), ["gap", "mode", "gyro", "sniff"], "the schema's order");
-assert.deepEqual(r.map((x) => x.set), [12, null, 2, null], "unset keys are null: the firmware default");
-assert.deepEqual(r.map((x) => x.reported), [12, 0, 1, null]);
-assert.deepEqual(r.map((x) => x.reply), ["applied", null, "rejected", null], "a reply only counts for a key the user set");
-assert.deepEqual(espRows(SCHEMA, { esp: {} }, undefined).map((x) => [x.set, x.reported, x.reply]), [[null, null, null], [null, null, null], [null, null, null], [null, null, null]], "no bridge state yet");
-
-assert.equal(valueLabel(SCHEMA[1], 1), "On arrival");
-assert.equal(valueLabel(SCHEMA[0], 12), "12", "a numeric key shows the number");
-assert.equal(valueLabel(SCHEMA[1], 7), "7", "an unknown option shows the number");
-assert.equal(currentText(r[0]), "Set to 12");
-assert.equal(currentText(r[1]), "Firmware default: Fixed cadence", "unset: the default, with the value the ESP32 reports");
-assert.equal(currentText(r[3]), "Firmware default", "unset and not connected");
-assert.equal(currentText(r[2]), "Set to Always");
-assert.equal(replyText("applied"), "applied");
-assert.equal(replyText("rejected"), "rejected by the ESP32");
-assert.match(replyText("no-reply"), /no reply/);
-assert.equal(replyText(null), "not sent yet");
-assert.match(appliesText("immediately"), /at once/);
-assert.match(appliesText("next-connection"), /next time/);
-assert.match(appliesText("immediately-if-possible"), /at once when/);
+// --- the sentence of a range ------------------------------------------------------------------------------------------------
 assert.equal(rangeText(SCHEMA[0]), "a whole number from 1 to 100");
 assert.equal(rangeText(SCHEMA[2]), "one of Off, Above 15 ms, Always");
 console.log("settingsForm ok");

@@ -3,9 +3,11 @@ import { useStore } from "../store";
 import {
   ERASE_WARNING,
   KEEP_NOTE,
+  bdAddrText,
   boardIsGuess,
   boardSourceText,
   chipFacts,
+  chipText,
   detectLine,
   firmwareText,
   flashBusy,
@@ -19,7 +21,6 @@ import {
   versionStatus,
 } from "../ui/flash";
 import { Icon } from "./Icon";
-import { Select } from "./Select";
 import { ToggleRow } from "./ToggleRow";
 
 type Kind = "bundled" | "file";
@@ -78,6 +79,14 @@ function VersionCard() {
         )}
         <dt>On the board</dt>
         <dd>{esp ? <span className="mono">{firmwareText(device, esp.info, esp.protocol, esp.status !== null)}</span> : device ? <span className="mono">{device}</span> : <span className="dim">not known yet</span>}</dd>
+        {esp && (
+          <>
+            <dt>Chip</dt>
+            <dd>{chipText(esp.chip, esp.info)}</dd>
+            <dt>BD address</dt>
+            <dd className="mono">{bdAddrText(esp.info)}</dd>
+          </>
+        )}
       </dl>
       {image.segments.length > 0 && (
         <table className="map images" aria-label="Bundled images">
@@ -106,21 +115,18 @@ function VersionCard() {
   );
 }
 
-/** The board: where it came from, what espflash read, "Detect board", and the override. */
-function BoardCard({ busy }: { busy: boolean }) {
+/**
+ * The board: which one the app works with, where that came from and what espflash read. Changing the board and "Detect board" are in
+ * Settings, Hardware (a button here opens them).
+ */
+function BoardCard() {
   const bridge = useStore((s) => s.bridge);
-  const options = useStore((s) => s.firmware?.boards ?? []);
-  const override = useStore((s) => s.settings?.devices.board ?? null);
-  const selectBoard = useStore((s) => s.selectBoard);
-  const detectBoard = useStore((s) => s.detectBoard);
-  const [ask, setAsk] = useState(false);
+  const openSettings = useStore((s) => s.openSettings);
   if (!bridge) return null;
   const board = bridge.board;
-  const detecting = bridge.phase === "detecting";
   const line = detectLine(bridge.detect);
   const facts = chipFacts(bridge.detect);
   const legacy = bridge.esp?.protocol === 1;
-  const noPort = bridge.candidates.ports.length === 0;
   const tone = bridge.detect.status === "unsupported" ? "error" : board && !board.known ? "warn" : "";
 
   return (
@@ -157,7 +163,7 @@ function BoardCard({ busy }: { busy: boolean }) {
       </dl>
       {board && !board.known && (
         <p className="hint warn" role="note">
-          The firmware says its board is <span className="mono">{board.id}</span>, which this app has no files for. Choose a board below to flash one, or use "Flash from file".
+          The firmware says its board is <span className="mono">{board.id}</span>, which this app has no files for. Choose a board in Settings › Hardware to flash one, or use "Flash from file".
         </p>
       )}
       {line && (
@@ -166,44 +172,11 @@ function BoardCard({ busy }: { busy: boolean }) {
           {line.text}
         </p>
       )}
-      <div className="card-pick">
-        <Select
-          label="Board"
-          value={override ?? ""}
-          placeholder="Automatic"
-          disabled={busy}
-          options={[{ value: "", label: "Automatic: the firmware or the chip says" }, ...options.map((b) => ({ value: b.id, label: `${b.name}${b.status === "experimental" ? " (experimental)" : ""}` }))]}
-          onChange={(v) => void selectBoard(v === "" ? null : v)}
-        />
+      <div className="row-actions">
+        <button type="button" onClick={() => openSettings("hardware")} title="Opens Settings, Hardware: the board type and Detect board">
+          Change board or detect it…
+        </button>
       </div>
-      {override && <p className="dim small note">A board you choose is still checked against the chip before anything is written: a mismatch is refused.</p>}
-      {ask ? (
-        <div className="confirm" role="alertdialog" aria-label="Confirm detect board">
-          <p>
-            <b>Read the chip now?</b> The ESP32 restarts twice and the Switch link drops for a few seconds.
-          </p>
-          <div className="row-actions">
-            <button
-              className="primary"
-              onClick={() => {
-                setAsk(false);
-                void detectBoard();
-              }}
-            >
-              Detect board
-            </button>
-            <button className="ghost" onClick={() => setAsk(false)}>
-              Cancel
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="row-actions">
-          <button disabled={busy || noPort} title={noPort ? "No ESP32 found: plug in the board" : "Reads the chip with the ROM bootloader; the ESP32 restarts"} onClick={() => (bridge.phase === "streaming" ? setAsk(true) : void detectBoard())}>
-            {detecting ? "Reading the chip…" : "Detect board"}
-          </button>
-        </div>
-      )}
     </section>
   );
 }
@@ -318,9 +291,12 @@ export function FirmwarePanel() {
         <h2>Firmware</h2>
       </header>
 
-      <BoardCard busy={busy} />
-      <VersionCard />
-
+      <div className="fw-grid">
+        <div className="fw-col">
+          <BoardCard />
+          <VersionCard />
+        </div>
+        <div className="fw-col">
       <section className="card" aria-label="Flash the ESP32">
         <header className="card-head">
           <h3>Flash the ESP32</h3>
@@ -375,6 +351,8 @@ export function FirmwarePanel() {
       </section>
 
       <ProgressCard job={job} onClose={() => useStore.setState({ flash: null })} onRetry={() => job && run(job)} />
+        </div>
+      </div>
     </div>
   );
 }

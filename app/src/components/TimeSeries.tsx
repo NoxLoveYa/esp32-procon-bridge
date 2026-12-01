@@ -4,7 +4,7 @@ import { num } from "../ui/format";
 import { axisOfSeries, linePoints, LINES, plotOf, refusedBars, seriesOf, slotAt, slotX, valueY, type Box, type LineId } from "../ui/graph";
 import { DIM, LINE, useCanvas } from "./useCanvas";
 
-const H = 240;
+const H = 190;
 const MARGIN = { left: 44, right: 12, top: 22, bottom: 24 };
 const BAND = 34; // px of the refused bars at the bottom of the plot
 const FONT = "11px 'Segoe UI Variable Text', 'Segoe UI', sans-serif";

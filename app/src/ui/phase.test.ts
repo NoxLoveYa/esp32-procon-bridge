@@ -29,7 +29,7 @@ const v = (b: BridgeState) => describe(b);
 
 // stopped wins over everything
 let r = v(bridge({ running: false, phase: "stopped", error: "x" }));
-assert.deepEqual([r.headline, r.action?.kind, r.word, r.dot], ["Stopped", "start", "Stopped", ""]);
+assert.deepEqual([r.headline, r.action?.kind], ["Stopped", "start"]);
 
 // flashing
 r = v(bridge({ phase: "flashing" }));
@@ -39,7 +39,7 @@ assert.equal(r.tone, "busy");
 
 // reading the chip releases the port, whether the bridge runs or not
 r = v(bridge({ phase: "detecting", esp: null }));
-assert.deepEqual([r.headline, r.tone, r.action, r.word, r.dot], ["Reading the chip of the board: the ESP32 restarts", "busy", null, "Detecting", "warn"]);
+assert.deepEqual([r.headline, r.tone, r.action], ["Reading the chip of the board: the ESP32 restarts", "busy", null]);
 r = v(bridge({ running: false, phase: "detecting", esp: null }));
 assert.equal(r.headline, "Reading the chip of the board: the ESP32 restarts");
 
@@ -58,7 +58,7 @@ assert.deepEqual([r.headline, r.action, r.detail], ["This board's chip cannot ru
 
 // error sentence with Retry
 r = v(bridge({ phase: "error", error: "The pad thread stopped: boom" }));
-assert.deepEqual([r.headline, r.tone, r.action?.kind, r.dot], ["The pad thread stopped: boom", "error", "retry", "error"]);
+assert.deepEqual([r.headline, r.tone, r.action?.kind], ["The pad thread stopped: boom", "error", "retry"]);
 
 // no port candidates
 r = v(bridge({ phase: "searching", esp: null, candidates: { pads: [], ports: [] } }));
@@ -110,7 +110,7 @@ assert.deepEqual([r.headline, r.action], ["Connecting to the Switch…", null]);
 r = v(bridge({}, 3));
 assert.equal(r.headline, "Handshake with the Switch…");
 r = v(bridge({ phase: "streaming" }, 4, 0x01));
-assert.deepEqual([r.headline, r.tone, r.action?.kind, r.dot, r.word], ["Streaming · player 1", "ok", "stop", "live", "Streaming"]);
+assert.deepEqual([r.headline, r.tone, r.action?.kind], ["Streaming · player 1", "ok", "stop"]);
 r = v(bridge({ phase: "streaming" }, 4, 0x07));
 assert.equal(r.headline, "Streaming · player 3");
 

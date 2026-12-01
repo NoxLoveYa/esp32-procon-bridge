@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import {
   api,
+  type BoardOption,
   type BridgeState,
   type ConfigKeyDef,
   type FirmwareInfo,
@@ -10,8 +11,10 @@ import {
   type LogLine,
   type Settings,
 } from "./api";
+import { GROUPS, groupDef, type GroupId } from "./ui/settingsCatalog";
 import { pushRing } from "./ui/ring";
-import { validateTouchSetting } from "./ui/touchForm";
+import { validateSetting } from "./ui/settingsForm";
+import { defaultTouchpad } from "./ui/touchForm";
 
 /**
  * The page's state (docs/APP-DESIGN.md section 10.2). Rust owns the truth: `bridge` and `settings` are copies that its events
@@ -19,13 +22,19 @@ import { validateTouchSetting } from "./ui/touchForm";
  * Better Cam keeps `useStats`, so only the components that draw them render again.
  */
 
-export type Section = "overview" | "latency" | "settings" | "firmware" | "log";
-export const SECTIONS: Section[] = ["overview", "latency", "settings", "firmware", "log"];
+export type Section = "live" | "latency" | "firmware" | "log";
+export const SECTIONS: Section[] = ["live", "latency", "firmware", "log"];
 
 export interface Ui {
   section: Section;
   rawOpen: boolean;
   graphSpan: 60 | 120;
+  /** The settings drawer is open. Not saved: the window opens on the live view. */
+  drawer: boolean;
+  /** "Show advanced": the Advanced groups of the drawer. */
+  advanced: boolean;
+  /** The groups of the drawer the person opened (true) or closed (false); a group not in it is as `GROUPS` says. */
+  groups: Partial<Record<GroupId, boolean>>;
 }
 
 export const LATENCY_RING = 120;
@@ -35,25 +44,38 @@ export const SETTINGS_DEBOUNCE_MS = 250;
 
 const STORAGE_KEY = "procon-bridge";
 
-const DEFAULT_UI: Ui = { section: "overview", rawOpen: false, graphSpan: 60 };
+const DEFAULT_UI: Ui = { section: "live", rawOpen: false, graphSpan: 60, drawer: false, advanced: false, groups: {} };
 
-/** The UI-only preferences from `localStorage`: the section and the graph span. A corrupt or missing entry gives the defaults. */
+/**
+ * The UI-only preferences from `localStorage`: the section, the graph span, "Show advanced" and the groups left open. A corrupt or
+ * missing entry gives the defaults, and so does a part of it that is not what it should be (a section of the old layout too).
+ */
 export function loadUi(): Ui {
   try {
-    const s = JSON.parse(globalThis.localStorage?.getItem(STORAGE_KEY) ?? "") as Partial<Ui>;
+    const s = JSON.parse(globalThis.localStorage?.getItem(STORAGE_KEY) ?? "") as Partial<Record<keyof Ui, unknown>>;
+    const groups: Ui["groups"] = {};
+    if (typeof s.groups === "object" && s.groups !== null) {
+      for (const g of GROUPS) {
+        const v = (s.groups as Record<string, unknown>)[g.id];
+        if (typeof v === "boolean") groups[g.id] = v;
+      }
+    }
     return {
       section: SECTIONS.includes(s.section as Section) ? (s.section as Section) : DEFAULT_UI.section,
       rawOpen: false, // the expander is closed on every launch: the raw report costs Rust work
       graphSpan: s.graphSpan === 120 ? 120 : 60,
+      drawer: false,
+      advanced: s.advanced === true,
+      groups,
     };
   } catch {
-    return { ...DEFAULT_UI };
+    return { ...DEFAULT_UI, groups: {} };
   }
 }
 
 function saveUi(ui: Ui) {
   try {
-    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify({ section: ui.section, graphSpan: ui.graphSpan }));
+    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify({ section: ui.section, graphSpan: ui.graphSpan, advanced: ui.advanced, groups: ui.groups }));
   } catch {
     // a full or blocked storage only loses the preference
   }
@@ -77,34 +99,15 @@ export function setPath<T extends object>(obj: T, path: string, value: unknown):
   return copy(obj, 0) as T;
 }
 
-export type SettingsValidator = (path: string, value: unknown, schema: ConfigKeyDef[]) => string | null;
-
-const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v);
+// --- the stores ----------------------------------------------------------------------------------------------------
 
 /**
- * The checks the store makes before anything is sent (Rust checks again and its answer wins): the fixed mapping ranges and
- * the ESP32 ranges from the schema. WP7's `ui/settingsForm.ts` may replace it with `setSettingsValidator`.
+ * The boards of the registry for the override list. A selector must return the same value for the same state: `s.firmware?.boards ?? []`
+ * made a new array on every call while `firmware` was null, React saw the store change on every read and stopped with "Maximum update
+ * depth exceeded". The empty list is one constant.
  */
-export const basicValidator: SettingsValidator = (path, value, schema) => {
-  if (path === "mapping.deadzone") return typeof value === "number" && value >= 0 && value < 0.9 ? null : "The deadzone must be at least 0 and below 0.9.";
-  if (path === "mapping.trigger_threshold") return isInt(value) && value >= 0 && value <= 255 ? null : "The trigger threshold must be a whole number from 0 to 255.";
-  if (path === "mapping.layout") return value === "positional" || value === "label" ? null : "The layout must be positional or label.";
-  if (path === "mapping.touchpad" || path.startsWith("mapping.touchpad.")) return validateTouchSetting(path, value);
-  if (path.startsWith("esp.")) {
-    const def = schema.find((k) => k.name === path.slice(4));
-    if (!def) return `${path.slice(4)} is not an ESP32 setting.`;
-    if (value === undefined) return null; // back to the firmware default
-    return isInt(value) && value >= def.min && value <= def.max ? null : `${def.label} must be a whole number from ${def.min} to ${def.max}.`;
-  }
-  return null;
-};
-
-let validator: SettingsValidator = basicValidator;
-export function setSettingsValidator(v: SettingsValidator): void {
-  validator = v;
-}
-
-// --- the stores ----------------------------------------------------------------------------------------------------
+export const NO_BOARDS: BoardOption[] = [];
+export const selectBoards = (s: Pick<State, "firmware">): BoardOption[] => s.firmware?.boards ?? NO_BOARDS;
 
 export const useLive = create<{ live: LiveFrame | null }>(() => ({ live: null }));
 export const useLatency = create<{ seconds: LatencySecond[] }>(() => ({ seconds: [] }));
@@ -116,21 +119,21 @@ export interface State {
   schema: ConfigKeyDef[];
   /** The edits not yet sent: the changed values in the shape of `Settings`. */
   draft: Partial<Settings>;
-  /** Path of a field (`mapping.deadzone`) to what is wrong with its value. */
-  fieldErrors: Record<string, string>;
   autostart: boolean;
   firmware: FirmwareInfo | null;
   flash: FlashProgress | null;
   ui: Ui;
-  /** The Switch card asks "forget the paired Switch?" before `pair` runs. */
+  /** The dialog asks "forget the paired Switch?" before `pair` runs. */
   pairAsk: boolean;
+  /** The group the last `openSettings(group)` asked for: the drawer scrolls to it and puts the focus on it (a new `seq` is a new ask, also when the drawer is already open). Not saved. */
+  drawerTarget: { group: GroupId; seq: number } | null;
   error: string | null;
   notice: string | null;
   noticeSeq: number;
 
   init(): Promise<void>;
   askPair(open: boolean): void;
-  /** The tray's "Pair with a Switch…": show the Overview and ask "forget the paired Switch?" (nothing is paired before the answer). */
+  /** The tray's "Pair with a Switch…": show the live view and ask "forget the paired Switch?" (nothing is paired before the answer). */
   showPairing(): void;
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -138,9 +141,10 @@ export interface State {
   retry(): Promise<void>;
   pair(): Promise<void>;
   cancelPair(): Promise<void>;
-  editSetting(path: string, value: unknown): void;
-  /** Sends the draft now. */
-  commitSettings(): Promise<void>;
+  /** Checks the value (`validateSetting`), then keeps it and sends it after the debounce. Returns what is wrong with it, or null; a refused value changes nothing. */
+  editSetting(path: string, value: unknown): string | null;
+  /** Sends the draft now. True when nothing is left unsent: it went through, or there was nothing to send; false when Rust refused it (the message is the notice). */
+  commitSettings(): Promise<boolean>;
   resetEspKey(name: string): void;
   resetEsp(): Promise<void>;
   selectPort(id: string | null): Promise<void>;
@@ -152,7 +156,18 @@ export interface State {
   flashBundled(eraseNvs: boolean): Promise<void>;
   flashFile(eraseNvs: boolean): Promise<void>;
   setAutostart(on: boolean): Promise<void>;
+  /**
+   * "Reset all…" of the settings drawer: every mapping, touchpad, board, hardware and app setting back to its default (not the
+   * Windows startup entry, which is the system's). One `set_settings`, then the board's own reset and the three selections. It stops at
+   * the first step that fails and says which one; "back to their defaults" is only said when every step went through.
+   */
+  resetAll(): Promise<void>;
   setSection(s: Section): void;
+  setDrawer(open: boolean): void;
+  /** Opens the drawer, on a group when given: an Advanced group turns "Show advanced" on, the group opens, and the drawer scrolls to it (`drawerTarget`). */
+  openSettings(group?: GroupId): void;
+  setAdvanced(on: boolean): void;
+  setGroupOpen(id: GroupId, open: boolean): void;
   setRawOpen(open: boolean): void;
   setGraphSpan(span: 60 | 120): void;
   resetLatency(): Promise<void>;
@@ -173,6 +188,7 @@ let settingsTimer: ReturnType<typeof setTimeout> | undefined;
  * `Settings` but cannot say "removed", and a copy of Rust's settings that arrives meanwhile (`settings-changed`) must not undo them.
  */
 let pendingEdits: [string, unknown][] = [];
+let targetSeq = 0;
 
 /** Rust's settings with the edits not yet sent put back on top. */
 function withPendingEdits(settings: Settings): Settings {
@@ -257,17 +273,40 @@ export const useStore = create<State>((set, get) => {
     }
   };
 
+  /**
+   * Sends the draft now. Rejects with Rust's sentence when it refuses it; the page's copy then goes back to what Rust has, so a refused
+   * value does not stay on screen as if it were saved.
+   */
+  const sendDraft = async (): Promise<void> => {
+    if (settingsTimer !== undefined) clearTimeout(settingsTimer);
+    settingsTimer = undefined;
+    const { settings, draft } = get();
+    if (!settings || Object.keys(draft).length === 0) return;
+    pendingEdits = [];
+    set({ draft: {} });
+    try {
+      // Rust validates again; what it answers is what is stored and applied
+      const saved = await api.setSettings(settings);
+      // an edit that arrived while this one was on its way keeps its own copy
+      if (Object.keys(get().draft).length === 0) set({ settings: saved });
+    } catch (e) {
+      const truth = await api.getSettings().catch(() => null);
+      if (truth) set({ settings: truth, draft: {} });
+      throw e;
+    }
+  };
+
   return {
     bridge: null,
     settings: null,
     schema: [],
     draft: {},
-    fieldErrors: {},
     autostart: false,
     firmware: null,
     flash: null,
     ui: loadUi(),
     pairAsk: false,
+    drawerTarget: null,
     error: null,
     notice: null,
     noticeSeq: 0,
@@ -277,7 +316,7 @@ export const useStore = create<State>((set, get) => {
     showPairing: () => {
       const { bridge } = get();
       if (bridge?.phase === "flashing") return say("The firmware is being flashed: pair when it is done.");
-      setUi({ section: "overview" });
+      setUi({ section: "live" });
       // a pairing that is already running is shown, not asked again: asking would forget the Switch a second time
       const pairing = bridge?.pairing.step === "asking" || bridge?.pairing.step === "discoverable" || bridge?.esp?.status?.state === 1;
       set({ pairAsk: !pairing });
@@ -343,38 +382,26 @@ export const useStore = create<State>((set, get) => {
 
     editSetting: (path, value) => {
       const s = get();
-      if (!s.settings) return;
-      const why = validator(path, value, s.schema);
-      if (why) {
-        set({ fieldErrors: { ...s.fieldErrors, [path]: why } });
-        return;
-      }
-      const { [path]: _gone, ...errors } = s.fieldErrors;
+      if (!s.settings) return null;
+      const why = validateSetting(path, value, s.schema);
+      if (why) return why;
       // a drag edits one path many times: only its last value is worth keeping
       const last = pendingEdits[pendingEdits.length - 1];
       if (last && last[0] === path) last[1] = value;
       else pendingEdits.push([path, value]);
-      set({ settings: setPath(s.settings, path, value), draft: setPath(s.draft as object, path, value) as Partial<Settings>, fieldErrors: errors });
+      set({ settings: setPath(s.settings, path, value), draft: setPath(s.draft as object, path, value) as Partial<Settings> });
       if (settingsTimer !== undefined) clearTimeout(settingsTimer);
       settingsTimer = setTimeout(() => void get().commitSettings(), SETTINGS_DEBOUNCE_MS);
+      return null;
     },
 
     commitSettings: async () => {
-      if (settingsTimer !== undefined) clearTimeout(settingsTimer);
-      settingsTimer = undefined;
-      const { settings, draft } = get();
-      if (!settings || Object.keys(draft).length === 0) return;
-      pendingEdits = [];
-      set({ draft: {} });
       try {
-        // Rust validates again; what it answers is what is stored and applied
-        const saved = await api.setSettings(settings);
-        // an edit that arrived while this one was on its way keeps its own copy
-        if (Object.keys(get().draft).length === 0) set({ settings: saved });
+        await sendDraft();
+        return true;
       } catch (e) {
         say(sentence(e));
-        const truth = await api.getSettings().catch(() => null);
-        if (truth) set({ settings: truth, draft: {} });
+        return false;
       }
     },
 
@@ -408,7 +435,70 @@ export const useStore = create<State>((set, get) => {
       if (await run(() => api.setAutostart(on))) set({ autostart: await api.getAutostart().catch(() => on) });
     },
 
+    resetAll: async () => {
+      if (!get().settings) return;
+      // the settings in one send: mapping, touchpad, the override fields, the app preferences
+      const edits: [string, unknown][] = [
+        ["mapping.layout", "positional"],
+        ["mapping.deadzone", 0],
+        ["mapping.trigger_threshold", 30],
+        ["mapping.rumble", true],
+        ["mapping.touchpad", defaultTouchpad()],
+        ["devices.vidpid", null],
+        ["devices.format", null],
+        ["app.auto_start_bridge", true],
+        ["app.close_to_tray", true],
+        ["app.measure_in_background", false],
+      ];
+      // then the board's keys, and the three choices that are commands (they save through the shell)
+      const steps: [string, () => Promise<unknown>][] = [
+        [
+          "the app settings",
+          async () => {
+            for (const [path, value] of edits) {
+              const why = get().editSetting(path, value);
+              if (why) throw why;
+            }
+            await sendDraft();
+          },
+        ],
+        ["the board's own settings", () => api.resetEspConfig()],
+        ["the port choice", () => api.selectPort(null)],
+        ["the controller choice", () => api.selectPad(null)],
+        ["the board type", () => api.selectBoard(null)],
+      ];
+      let failed: string | null = null;
+      for (const [what, step] of steps) {
+        try {
+          await step();
+        } catch (e) {
+          failed = `Reset stopped: ${what} could not be reset (${sentence(e)}). The steps after it were not run.`;
+          break;
+        }
+      }
+      // what Rust has now, whether it went all the way or stopped half way
+      const settings = await api.getSettings().catch(() => null);
+      if (settings) set({ settings: withPendingEdits(settings) });
+      say(failed ?? "All settings are back to their defaults.");
+    },
+
     setSection: (section) => setUi({ section }),
+    setDrawer: (drawer) => {
+      set({ drawerTarget: null });
+      setUi({ drawer });
+    },
+    openSettings: (group) => {
+      const patch: Partial<Ui> = { drawer: true };
+      if (group) {
+        if (groupDef(group).advanced) patch.advanced = true;
+        patch.groups = { ...get().ui.groups, [group]: true };
+      }
+      // a new object for every ask, so the drawer reacts to a second ask for the same group; no group asks for nothing
+      set({ drawerTarget: group ? { group, seq: ++targetSeq } : null });
+      setUi(patch);
+    },
+    setAdvanced: (advanced) => setUi({ advanced }),
+    setGroupOpen: (id, open) => setUi({ groups: { ...get().ui.groups, [id]: open } }),
     setRawOpen: (rawOpen) => {
       setUi({ rawOpen });
       void api.setRawReport(rawOpen).catch(() => {});

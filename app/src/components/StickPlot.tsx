@@ -1,18 +1,15 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { useLive, useStore } from "../store";
 import { psStick, switchStick } from "../ui/pad";
 import { ACCENT, DIM, LINE, TOUCH, useCanvas } from "./useCanvas";
 
-const SIZE = 148;
-
 /**
  * One stick on a canvas: the unit circle, the deadzone circle, the pad's own position (hollow) and the position the Switch
  * gets (filled, 12-bit, centre 2048). They differ by the corner clamp, the deadzone and the scaling. Drawn from `useLive`
- * without React renders; the numbers under the plot are written to the DOM the same way. In touchpad joystick mode the target stick
- * also shows a thin arrow for what the touchpad adds.
+ * without React renders; the numbers (pad and Switch values) are written to the canvas's tooltip the same way. In touchpad joystick
+ * mode the target stick also shows a thin arrow for what the touchpad adds.
  */
-export function StickPlot({ which }: { which: "left" | "right" }) {
-  const text = useRef<HTMLDivElement>(null);
+export function StickPlot({ which, size: SIZE = 148 }: { which: "left" | "right"; size?: number }) {
   const label = which === "left" ? "Left stick" : "Right stick";
 
   const read = () => {
@@ -99,7 +96,7 @@ export function StickPlot({ which }: { which: "left" | "right" }) {
   useEffect(() => {
     const write = () => {
       const v = read();
-      if (text.current) text.current.textContent = v ? `pad ${v.px},${v.py} → Switch ${v.sx},${v.sy}` : "no controller";
+      if (ref.current) ref.current.title = v ? `${label}: pad ${v.px},${v.py} → Switch ${v.sx},${v.sy}` : `${label}: no controller`;
     };
     write();
     return useLive.subscribe(write);
@@ -109,10 +106,7 @@ export function StickPlot({ which }: { which: "left" | "right" }) {
   return (
     <figure className="stick">
       <canvas ref={ref} style={{ width: SIZE, height: SIZE }} role="img" aria-label={label} />
-      <figcaption>
-        <b>{label}</b>
-        <div className="mono dim" ref={text} />
-      </figcaption>
+      <figcaption>{which === "left" ? "Left stick" : "Right stick"}</figcaption>
     </figure>
   );
 }
