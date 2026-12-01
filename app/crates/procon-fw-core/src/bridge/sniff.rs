@@ -185,7 +185,12 @@ impl<P: Platform> Bridge<P> {
     fn watch_disconnect(&self) {
         let peer = self.peer.with(|p| p.link_addr);
         if !self.platform.acl_disconnect(peer) {
-            log!(self, "watchdog: ACL disconnect not sent");
+            // The debug command 0x77 runs this too, and in standby no watchdog is involved.
+            if self.f.standby.get() {
+                log!(self, "standby: ACL disconnect not sent");
+            } else {
+                log!(self, "watchdog: ACL disconnect not sent");
+            }
         }
     }
 }

@@ -6,6 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
 use std::string::String;
 use std::vec::Vec;
 
@@ -87,6 +88,19 @@ pub enum Call {
     WakeSend,
     Trace(bool),
 }
+
+/// What the platform is about to do, handed to the probe of [`FakePlatform::set_probe`] before it is
+/// recorded or takes effect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Probe<'a> {
+    /// A call into the stack, the store or the system.
+    Call(&'a Call),
+    /// A frame to the PC (`procon_protocol::T_*`).
+    Frame(u8),
+}
+
+/// The probe of [`FakePlatform::set_probe`].
+type ProbeFn = Rc<dyn Fn(&Probe<'_>)>;
 
 /// The clock: the test sets it, nothing moves it.
 #[derive(Default)]
@@ -299,6 +313,8 @@ pub struct FakeStack {
     /// `connect` fails at the call with this error.
     pub connect_err: Cell<Option<i32>>,
     pub disconnect_err: Cell<Option<i32>>,
+    /// The HID disconnect is accepted but the link does not drop and no close event follows.
+    pub disconnect_silent: Cell<bool>,
     pub unplug_err: Cell<Option<i32>>,
     /// The unplug is accepted but no event follows.
     pub unplug_silent: Cell<bool>,
@@ -335,6 +351,7 @@ impl FakeStack {
             default_connect: Cell::new(ConnectPlan::Open { after_us: 40_000 }),
             connect_err: Cell::new(None),
             disconnect_err: Cell::new(None),
+            disconnect_silent: Cell::new(false),
             unplug_err: Cell::new(None),
             unplug_silent: Cell::new(false),
             visibility_err: Cell::new(None),
@@ -428,6 +445,7 @@ pub struct FakePlatform {
     calls: RefCell<Vec<Rec<Call>>>,
     wake_send: Cell<bool>,
     wake_mgr: Cell<bool>,
+    probe: RefCell<Option<ProbeFn>>,
 }
 
 impl Default for FakePlatform {
@@ -449,6 +467,27 @@ impl FakePlatform {
             calls: RefCell::new(Vec::new()),
             wake_send: Cell::new(false),
             wake_mgr: Cell::new(false),
+            probe: RefCell::new(None),
+        }
+    }
+
+    /// Run `f` before every call and every frame of the platform, in the task that makes it, before it
+    /// is recorded or takes effect. A test uses it to let another task run at that very point (a
+    /// manager pass in the middle of a stack event), as two cores would. `f` may call back into the
+    /// bridge and into the platform; it must guard itself against its own re-entry.
+    pub fn set_probe(&self, f: impl Fn(&Probe<'_>) + 'static) {
+        *self.probe.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Remove the probe.
+    pub fn clear_probe(&self) {
+        *self.probe.borrow_mut() = None;
+    }
+
+    fn fire(&self, p: &Probe<'_>) {
+        let f = self.probe.borrow().clone();
+        if let Some(f) = f {
+            f(p);
         }
     }
 
@@ -472,6 +511,7 @@ impl FakePlatform {
     }
 
     fn call(&self, c: Call) {
+        self.fire(&Probe::Call(&c));
         let r = self.rec(c);
         self.calls.borrow_mut().push(r);
     }
@@ -531,6 +571,7 @@ impl Clock for FakePlatform {
 
 impl HostLink for FakePlatform {
     fn send(&self, ftype: u8, payload: &[u8]) -> bool {
+        self.fire(&Probe::Frame(ftype));
         if self.host.refuse.get() {
             return false;
         }
@@ -651,6 +692,9 @@ impl HidDevice for FakePlatform {
         let s = &self.stack;
         if let Some(code) = s.disconnect_err.get() {
             return Err(StackError::new(code));
+        }
+        if s.disconnect_silent.get() {
+            return Ok(());
         }
         s.push(Pending::Hid {
             after_us: 5_000,

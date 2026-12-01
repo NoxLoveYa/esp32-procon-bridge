@@ -17,6 +17,7 @@
 //! One thread, no wall clock: the same script gives the same log, byte for byte.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::string::String;
 use std::vec::Vec;
 
@@ -96,9 +97,11 @@ enum Ev {
     StatusTick,
 }
 
-/// The scheduler. `bridge` is public: a scenario reads the state queries and the platform's logs.
+/// The scheduler. `bridge` is public: a scenario reads the state queries and the platform's logs. It is
+/// shared (`Rc`) so that a probe of the platform ([`FakePlatform::set_probe`]) can hold a `Weak` handle and
+/// run another task of the firmware at a chosen point, as the second core does.
 pub struct Sim {
-    pub bridge: Bridge<FakePlatform>,
+    pub bridge: Rc<Bridge<FakePlatform>>,
     opts: SimOpts,
     q: BTreeMap<(i64, u64), Ev>,
     seq: u64,
@@ -131,7 +134,7 @@ impl Sim {
 
     pub fn with(cfg: BridgeConfig, opts: SimOpts) -> Self {
         Self {
-            bridge: Bridge::new(FakePlatform::new(), cfg),
+            bridge: Rc::new(Bridge::new(FakePlatform::new(), cfg)),
             opts,
             q: BTreeMap::new(),
             seq: 0,
@@ -435,8 +438,11 @@ impl Sim {
             }
             Ev::Hci { opcode } => {
                 self.p().set_ctx(Ctx::Btc);
+                // Read Scan Enable: what the controller is told to do (bit 0 inquiry scan, bit 1 page scan).
+                let v = self.p().stack.scan.get();
+                let scan = [u8::from(v.disc_mode != 0) | (u8::from(v.conn_mode != 0) << 1)];
                 let params: &[u8] = match opcode {
-                    0x0C19 => &[0x03],
+                    0x0C19 => &scan,
                     0x0C38 => &[0x01],
                     0x0C39 => &[0x01, 0x33, 0x8B, 0x9E],
                     0x0C23 => &[0x08, 0x25, 0x00],

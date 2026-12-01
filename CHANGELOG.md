@@ -16,8 +16,10 @@ All notable changes to this project are documented here. The format follows
   with an ACL disconnect (no virtual-cable unplug, the bond stays) and goes back to standby (`standby: no input from
   the PC for 2 s, Switch link released`); the stuck-link watchdog and the restart logic ignore this. A Switch that went
   to sleep still needs a button press, and pairing mode (COMMAND 0x01) still works with no INPUT. No wire protocol change,
-  older apps keep working (the link lives while they stream). See `docs/PROTOCOL.md`, "Firmware behaviour: host presence
-  and standby".
+  older apps keep working (the link lives while they stream). A link that will not drop is closed through the HID layer
+  too and, after 10 s, the firmware restarts; a link that opens in standby is released at once with no STATUS 3; the
+  firmware build refuses `PROCON_HOST_IDLE_MS` between 1 and 499. See `docs/PROTOCOL.md`, "Firmware behaviour: host
+  presence and standby".
 - App: the overview reads "Standby: connect a controller to show up on the Switch" when the bridge runs, the ESP32
   reports STATUS 0 and no controller is open. (The app already sent INPUT only while a controller is open.)
 

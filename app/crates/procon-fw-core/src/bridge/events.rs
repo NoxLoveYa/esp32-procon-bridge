@@ -32,8 +32,9 @@ impl<P: Platform> Bridge<P> {
                 // The DM is up (it set its own default policy on enable): override it.
                 self.apply_default_link_policy();
                 if f.have_host.get() && !self.host_present() {
-                    // Nothing pages the Switch until the PC streams INPUT.
-                    self.boot_standby();
+                    // Nothing pages the Switch until the PC streams INPUT. The manager is already
+                    // running and is the only task that enters standby: ask it to.
+                    f.boot_req.set(true);
                 } else if f.have_host.get() {
                     let host = self.peer.with(|p| p.host);
                     let mut line = LogLine::new();
@@ -44,6 +45,9 @@ impl<P: Platform> Bridge<P> {
                 } else {
                     self.enter_pairing();
                 }
+                // Last: from here the manager repairs an idle firmware that no task owns.
+                f.registered.set(true);
+                self.platform.wake_mgr();
             }
 
             HidEvent::Open { status, conn, addr } => {

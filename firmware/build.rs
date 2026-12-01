@@ -204,8 +204,13 @@ fn tunables_rs() -> Result<String, String> {
             TunableError::Unknown => format!("{name}: no such field {}", def.field),
         })?;
     }
-    tunables.validate().map_err(|field| {
-        format!("the tunables are inconsistent at {field} (see Tunables::validate)")
+    tunables.validate().map_err(|field| match field {
+        "host_idle_ms" => format!(
+            "PROCON_HOST_IDLE_MS={} is not allowed: 0 (rule off) or {} and more",
+            tunables.host_idle_ms,
+            Tunables::HOST_IDLE_MIN_MS
+        ),
+        _ => format!("the tunables are inconsistent at {field} (see Tunables::validate)"),
     })?;
 
     let mut s = String::new();

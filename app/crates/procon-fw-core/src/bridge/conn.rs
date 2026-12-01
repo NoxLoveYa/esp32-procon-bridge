@@ -60,6 +60,9 @@ impl<P: Platform> Bridge<P> {
 
     /// The HID link opened (F78): a new session, everything per-connection reset.
     pub(crate) fn on_connected(&self, addr: [u8; 6]) {
+        // Standby: nobody asked for this link (a page answered after the PC left, or the Switch paged us
+        // first). It is released below, before the handshake is announced.
+        let unwanted = self.f.standby.get();
         // A link that opens while pairing mode is on is the pairing link: the PC rule waits for its stream.
         self.f.pair_link.set(self.f.state.get() == STATE_PAIRING);
         self.pro.with(|p| {
@@ -110,25 +113,33 @@ impl<P: Platform> Bridge<P> {
         f.hold_until_ms.set(hold.get());
         f.conn_epoch.inc();
 
-        let new_host = self.peer.with(|p| {
-            if !f.have_host.get() || p.host != addr {
-                p.host = addr;
-                true
-            } else {
-                false
-            }
-        });
+        // Not in standby: a stranger's link in a race must not replace the stored Switch.
+        let new_host = !unwanted
+            && self.peer.with(|p| {
+                if !f.have_host.get() || p.host != addr {
+                    p.host = addr;
+                    true
+                } else {
+                    false
+                }
+            });
         if new_host {
             f.have_host.set(true);
             f.save_host_req.set(true);
             self.platform.wake_mgr();
+        }
+        if unwanted {
+            // Before `connected`: the manager must not start a release of its own at the same time.
+            self.release_unwanted_link();
         }
         f.connected.set(true);
         self.platform.wake_send();
 
         // Stay out of the radio's way while streaming: no page/inquiry scan.
         let _ = self.platform.set_visibility(Visibility::Hidden);
-        self.set_state(STATE_HANDSHAKE);
+        if !unwanted {
+            self.set_state(STATE_HANDSHAKE); // standby stays STATUS 0: no STATUS 3, the app sees nothing
+        }
         let mut line = crate::log::LogLine::new();
         {
             use core::fmt::Write as _;
@@ -150,6 +161,7 @@ impl<P: Platform> Bridge<P> {
         f.connect_inflight.set(false);
         f.sniff_interval.set(0);
         f.release_tries.set(0);
+        f.release_no_acl.set(false);
         if was_connected {
             self.send_neutral_rumble();
         }
@@ -172,13 +184,13 @@ impl<P: Platform> Bridge<P> {
             f.asleep.set(true);
             f.wake_req.set(false);
             f.connect_fails.set(0);
+            // In standby (the PC is gone too) the console cannot page us either: the manager hid the
+            // scan mode already and keeps it so. Before the state: the manager enters standby from
+            // "idle and asleep", so it must find the scan mode set by then.
+            if !f.standby.get() {
+                let _ = self.platform.set_visibility(Visibility::Connectable);
+            }
             self.set_state(STATE_IDLE);
-            // In standby (the PC is gone too) the console cannot page us either.
-            let _ = self.platform.set_visibility(if f.standby.get() {
-                Visibility::Hidden
-            } else {
-                Visibility::Connectable
-            });
             log!(
                 self,
                 "disconnected, Switch asleep: idle until a button is pressed"
@@ -186,10 +198,10 @@ impl<P: Platform> Bridge<P> {
             return;
         }
         if f.standby.get() {
-            // Standby: the link went because the PC is gone, or a page failed. Neither is retried.
+            // Standby: the link went because the PC is gone, or a page failed. Neither is retried. The
+            // manager decides the state and the scan mode of a standby (this task is on another core, a
+            // write here could land after the manager's own): nothing else to do.
             f.connect_fails.set(0);
-            self.set_state(STATE_IDLE);
-            let _ = self.platform.set_visibility(Visibility::Hidden);
             return;
         }
         if f.have_host.get() {

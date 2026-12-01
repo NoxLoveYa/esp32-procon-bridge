@@ -345,7 +345,8 @@ therefore treats INPUT frames as proof that the PC app is there (PROTOCOL.md, "F
 presence and standby"):
 
 - **Host present** = an INPUT frame arrived within `PROCON_HOST_IDLE_MS` (default 2000 ms; `0` switches the
-  rule off, as in 0.4.0). The app sends INPUT only while a controller is connected and the bridge runs.
+  rule off, as in 0.4.0; any other value must be 500 or more, the build refuses a smaller one). The app sends
+  INPUT only while a controller is connected and the bridge runs.
 - **Standby** = host absent: no paging, not connectable, not discoverable, STATUS 0. At boot with a stored
   Switch: LOG `standby: waiting for input from the PC`.
 - First INPUT: LOG `input from the PC: connecting to the Switch`, then the normal reconnect (STATUS 2, 3, 4).
@@ -353,9 +354,23 @@ presence and standby"):
   released` (connected) or `..., not paging the Switch`. The link is ended with an HCI Disconnect (no
   virtual-cable unplug, the bond stays), so the Switch drops the controller and nothing pages it again until
   INPUT returns. The stuck-link watchdog ignores a link that is being released, so it never counts a strike or
-  restarts the firmware for it; a link that does not drop is released again every second.
-- Pairing mode (COMMAND 0x01) and a pairing link up to its first STATUS 4 ignore the rule.
-- A Switch that went to sleep (subcommand 0x06) still waits for a button press, not for INPUT frames.
+  restarts the firmware for it. A link that does not drop is released again every second; from the third
+  try the HID layer is asked to close it too (LOG `standby: Switch link still up, closing the HID link as
+  well`), and after 10 s the firmware restarts (LOG `standby: Switch link still up after 10 s, restarting the
+  firmware`; after 2 s when the stack has no ACL record for the link, `standby: ACL disconnect not sent`).
+  The bond is in NVS, so the next boot takes it from there.
+- A link that opens in standby anyway (a page the Switch answers after the app left, or the Switch paging
+  first) is released at once, before the handshake is announced: LOG `standby: Switch link opened while the
+  PC is absent, releasing it`, no STATUS 3, no 0x30.
+- Every standby entry logs the controller's own scan enable (`hci 0x0C19 status 0x00: 00`, nothing scans) 0.5 s
+  later: that line is the proof of "not connectable".
+- Pairing mode (COMMAND 0x01) and a pairing link up to its first STATUS 4 ignore the rule. So does the
+  Switch's own "remove controller" (virtual-cable unplug): it forgets the bond, even in standby, and the ESP32
+  is discoverable (STATUS 1) until it is paired again, with or without the app (LOG `Switch unplugged us;
+  waiting for pairing`).
+- A Switch that went to sleep (subcommand 0x06) still waits for a button press, not for INPUT frames. A
+  wake-up attempt (button press, 30 s of paging) that the app leaves ends in StandbyAsleep, not in Standby:
+  the button press that started it was the last one.
 
 ```mermaid
 stateDiagram-v2
@@ -368,15 +383,19 @@ stateDiagram-v2
     Connected --> Standby: no INPUT for 2 s (ACL disconnect)
     Streaming --> Standby: no INPUT for 2 s (ACL disconnect)
     Streaming --> Asleep: Switch sleeps (sub 0x06)
-    Asleep --> Connecting: INPUT with a button
+    Asleep --> WakeAttempt: INPUT with a button
+    WakeAttempt --> Connected: Switch answers
+    WakeAttempt --> Asleep: no answer for 30 s
+    WakeAttempt --> StandbyAsleep: no INPUT for 2 s (asleep kept)
     Asleep --> StandbyAsleep: no INPUT for 2 s
-    StandbyAsleep --> Asleep: INPUT
-    Standby --> Pairing: COMMAND 0x01
+    StandbyAsleep --> Asleep: INPUT (still needs a button)
+    Standby --> Pairing: COMMAND 0x01, or the Switch removes the controller
     Asleep --> Pairing: COMMAND 0x01
     Pairing --> Connected: Switch pairs (STATUS 3, 4 with no INPUT too)
 ```
 
-STATUS is 0 in Standby, Asleep and StandbyAsleep, 1 in Pairing, 2 in Connecting, 3 and 4 when connected.
+STATUS is 0 in Standby, Asleep and StandbyAsleep, 1 in Pairing, 2 in Connecting and WakeAttempt, 3 and 4 when
+connected.
 
 ### Switch goes to sleep
 
@@ -618,7 +637,7 @@ Settings -> Controllers and Accessories) before pairing again, otherwise it may 
 | Input | INPUT frame bytes are copied unchanged (see above for the IMU); no valid INPUT for 100 ms gives neutral: no buttons, sticks centred, gyro 0 and accel (-688, 0, 4038) in all 3 samples (PROTOCOL.md) |
 | Rumble | the 8 rumble bytes of output reports 0x01 and 0x10, sent as `RUMBLE` only when they change (and once after each new connection); the neutral pattern `00 01 40 40 00 01 40 40` is sent at boot and whenever the link drops, a restart or a forget happens |
 | Switch sleep | subcommand 0x06 arg 0 -> disconnect, then idle (state 0) until an INPUT frame with a button pressed arrives; see "Switch goes to sleep" |
-| Host presence | the Switch is paged, and may connect, only while INPUT arrived within `PROCON_HOST_IDLE_MS` (2 s); otherwise standby (state 0, hidden) and a live link is released with an ACL disconnect, bond kept; see "Standby" |
+| Host presence | the Switch is paged, and may connect, only while INPUT arrived within `PROCON_HOST_IDLE_MS` (2 s); otherwise standby (state 0, hidden) and a live link is released with an ACL disconnect, bond kept (a link that will not drop is closed through the HID layer and, after 10 s, the firmware restarts); build value 0 or at least 500; see "Standby" |
 | UART RX | RX FIFO full threshold 16 bytes and RX timeout 2 symbols (about 22 us) so a frame reaches the RX task right after its last byte; the task blocks for one byte (10 ms timeout), then reads whatever is already buffered without waiting; the driver is installed from the RX task, so its interrupt runs on core 1 |
 | PING / CONFIG | PING is answered with PONG from the RX task the moment the frame is parsed (the clock is read with the TX lock held), before the send task is woken for any INPUT frame of the same serial read; CONFIG is validated, applied, saved to NVS by the manager task, and answered with a LOG line |
 | STATUS | on every state change, on COMMAND 0x02, once a second; byte 1 is the last player-light byte the Switch set |

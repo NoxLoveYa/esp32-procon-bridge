@@ -186,25 +186,41 @@ No frame, field or revision changes: this is what the Rust firmware does with th
 Controller only while the PC app runs with a controller connected, so the firmware ties its Bluetooth presence to INPUT.
 
 - **Host present** = an INPUT frame arrived within the last `HOST_IDLE_MS` (build tunable `PROCON_HOST_IDLE_MS`, default
-  2000 ms, `0` = always present, which is the behaviour of 0.4.0 and older). The PC sends INPUT (250 Hz, or the 8 ms
+  2000 ms, `0` = always present, which is the behaviour of 0.4.0 and older; any other value must be 500 or more, the
+  firmware build refuses a smaller one). The PC sends INPUT (250 Hz, or the 8 ms
   keep-alive) only while a controller is open and the bridge runs. It sends nothing with no controller, after Stop or
   after the controller is lost; closing the app closes the port. A PC that sends INPUT any other time defeats this.
 - **Standby** = host absent: the firmware does not page the stored Switch, is not connectable and not discoverable, and
   reports STATUS 0. LOG `standby: waiting for input from the PC` at boot, `standby: no input from the PC for 2 s, not paging
-  the Switch` when the host leaves while it pages.
+  the Switch` when the host leaves while it pages, and also when it leaves while the firmware is idle because the
+  Switch slept (see "Switch asleep" below). Half a second after every standby entry the firmware logs what the
+  controller itself reports for Read Scan Enable, `hci 0x0C19 status 0x00: 00 `: nothing scans, which is the proof that the
+  Switch cannot connect.
 - **Boot** with a stored Switch and no INPUT: standby. The first INPUT frame leaves it: LOG `input from the PC: connecting
   to the Switch`, and the firmware pages the stored Switch as it always did (STATUS 2, 3, 4).
 - **Host leaves while connected** (no INPUT for `HOST_IDLE_MS`): LOG `standby: no input from the PC for 2 s, Switch link
   released`; the firmware ends the ACL link with an HCI Disconnect (`acl disconnected` follows) and goes to STATUS 0. It
   sends no virtual-cable unplug and keeps the bond, so the Switch shows no controller and the next INPUT reconnects. The
   release is checked every 200 ms, so it happens 2.0 to 2.2 s after the last INPUT, and is repeated every second while the
-  link stays up. The stuck-link watchdog is off while a link is being released: no strike and no restart.
+  link stays up (from the third try the HID layer is asked to close the link as well: LOG `standby: Switch link still up,
+  closing the HID link as well`). A link that is still up 10 s after the first try makes the firmware restart (LOG
+  `standby: Switch link still up after 10 s, restarting the firmware`; after 2 s when the stack has no ACL record for it,
+  LOG `standby: ACL disconnect not sent`): the bond is in NVS and the next boot starts from it, in standby or, with INPUT,
+  paging. The stuck-link watchdog is off while a link is being released: no strike and no restart of its own.
+- **A link that opens in standby** (a page that the Switch answers after the PC left, or the Switch paging first) is released
+  at once, before anything is announced: LOG `standby: Switch link opened while the PC is absent, releasing it`, STATUS stays 0
+  (no 3, no 4), no 0x30 report. It never replaces the stored Switch.
 - **Switch asleep** (`sub 0x06`): unchanged. The firmware idles (STATUS 0) until INPUT with a button pressed arrives;
   INPUT frames alone, which arrive continuously, do not page the Switch. If the host also leaves, the firmware is in
-  standby (not connectable) and returns to "asleep, connectable" when INPUT is back, still waiting for a button.
+  standby (not connectable) and returns to "asleep, connectable" when INPUT is back, still waiting for a button. A wake-up
+  attempt (a button was pressed, the firmware pages for up to 30 s) that the PC leaves ends the same way: standby with
+  `asleep` kept, because the button press that started the attempt was the last one.
 - **Pairing mode** (COMMAND 0x01, or boot with no stored Switch) ignores host presence: discoverable (STATUS 1) until paired or
   cancelled. The link that pairing opens stays up until it has streamed once (STATUS 4), so the app sees the pairing end
-  even with no controller; from then on the host rule applies.
+  even with no controller; from then on the host rule applies. The Switch's own "remove controller" (a virtual-cable
+  unplug, even in standby) is the same exemption: it forgets the bond (LOG `Switch unplugged us; waiting for pairing`), and
+  the firmware is discoverable (STATUS 1) until it is paired again, with or without the PC, because there is no Switch left
+  to hide from.
 - **Older apps** keep working: they stream INPUT while they run with a controller, so the link lives only while they stream.
 
 A PC may therefore see STATUS 0 with a running bridge and no controller (standby), and should say so ("connect a controller

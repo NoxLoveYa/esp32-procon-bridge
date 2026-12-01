@@ -88,6 +88,8 @@ impl<P: Platform> Bridge<P> {
 
         // The PC is back: leave standby before a button press wakes the firmware.
         self.standby_leave_poll();
+        // The boot request of the stack's task, and an idle firmware that no task owns.
+        self.standby_repair_poll();
 
         if f.wake_req.get() {
             f.wake_req.set(false);
@@ -149,7 +151,9 @@ impl<P: Platform> Bridge<P> {
         }
 
         // The PC is gone: stop paging, release the link, wait in standby.
-        self.standby_enter_poll(t);
+        if self.standby_enter_poll(t) {
+            return; // restarting
+        }
 
         let enforce_at = Ms32::new(f.sniff_enforce_ms.get());
         if f.streaming.get() && f.connected.get() && reached(t, enforce_at.after(2000)) {
@@ -308,6 +312,9 @@ impl<P: Platform> Bridge<P> {
     /// rewrote the CoD, cycle the scan enable (HCI Write Scan Enable, 0 then the value BTM holds). Both
     /// commands are queued in order, the gap with scanning off is a few ms.
     fn relatch_scan_enable(&self) {
+        if self.f.standby.get() {
+            return; // hidden on purpose: a cycle from a stale BTM view could switch scanning back on
+        }
         let v = self.platform.scan_state();
         let scan = u8::from(v.disc_mode != 0) | (u8::from(v.conn_mode != 0) << 1);
         if scan == 0 {

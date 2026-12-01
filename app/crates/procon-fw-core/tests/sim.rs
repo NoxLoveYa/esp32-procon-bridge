@@ -8,8 +8,12 @@
 
 mod common;
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use procon_fw_core::bridge::{
-    retry_delay_ms, STATE_CONNECTING, STATE_HANDSHAKE, STATE_IDLE, STATE_PAIRING, STATE_STREAMING,
+    retry_delay_ms, Bridge, STATE_CONNECTING, STATE_HANDSHAKE, STATE_IDLE, STATE_PAIRING,
+    STATE_STREAMING,
 };
 use procon_fw_core::hal::{
     hidd_status, report_type, ConnState, GapEvent, HandshakeRsp, HidEvent, PmState, QuirkOp,
@@ -3453,29 +3457,115 @@ fn s16_the_watchdog_never_restarts_in_standby() {
 }
 
 #[test]
-fn s16_a_link_that_does_not_drop_is_released_again_every_second_without_a_restart() {
+fn s16_a_link_that_ignores_the_acl_disconnect_is_closed_through_the_hid_layer_without_a_restart() {
     let (mut s, t_end) = standby_streaming(8_000 * MS);
-    s.p().stack.acl_silent.set(true); // the Switch does not let go
-    s.run_until(t_end + 20_000 * MS);
+    s.p().stack.acl_silent.set(true); // the controller does not drop the link on the ACL disconnect
+    s.run_until(t_end + 6_000 * MS);
+
+    // Tries at 0, 1 and 2 s; the third also asks the HID layer to close, which works.
+    let t_rel = first(&s, RELEASED);
+    assert_eq!(n_calls(&s, |c| *c == Call::AclDisconnect), 3);
+    let hid = call_times(&s, |c| *c == Call::Disconnect);
+    assert_eq!(hid.len(), 1, "the HID close, once");
+    assert!(
+        (t_rel + 2_000 * MS..=t_rel + 2_050 * MS).contains(&hid[0]),
+        "{} ms after the first try",
+        (hid[0] - t_rel) / MS
+    );
+    assert_eq!(
+        n(&s, "standby: Switch link still up, releasing it again"),
+        1
+    );
+    assert_eq!(
+        n(
+            &s,
+            "standby: Switch link still up, closing the HID link as well"
+        ),
+        1
+    );
+    assert!(!s.bridge.is_connected(), "closed");
+    assert!(s.bridge.is_standby());
     assert_eq!(s.p().restarts(), 0);
     assert_eq!(n(&s, "watchdog"), 0, "closing keeps the watchdog asleep");
-    let again = n(&s, "standby: Switch link still up, releasing it again");
-    assert!(
-        (12..=18).contains(&again),
-        "released again {again} times in 18 s"
-    );
-    assert_eq!(s.bridge.state(), STATE_IDLE);
-    assert!(s.bridge.is_connected(), "still up as far as the stack says");
 
-    // It lets go at last, and the PC is back: the link comes up again.
-    s.p().stack.acl_silent.set(false);
+    // The PC is back: the link comes up again.
     pad_again(&mut s, 8_000 * MS);
-    assert!(
-        s.run_until_true(4_000 * MS, |s| !s.bridge.is_connected()),
-        "dropped"
-    );
     assert!(s.run_until_true(2_000 * MS, |s| s.bridge.is_connected()));
     assert_eq!(connects(&s).len(), 2);
+}
+
+#[test]
+fn s16_a_link_that_never_drops_restarts_the_firmware_after_10s_with_the_pc_back_or_not() {
+    for pc_back in [true, false] {
+        let (mut s, t_end) = standby_streaming(8_000 * MS);
+        s.p().stack.acl_silent.set(true);
+        s.p().stack.disconnect_silent.set(true); // and the HID layer's close does nothing either
+        if pc_back {
+            s.pad(t_end + 3_000 * MS, t_end + 30_000 * MS, 4 * MS, 0);
+        }
+        s.run_until(t_end + 20_000 * MS);
+
+        let t_rel = first(&s, RELEASED);
+        let t_res = first(
+            &s,
+            "standby: Switch link still up after 10 s, restarting the firmware",
+        );
+        assert!(
+            (t_rel + 10_000 * MS..=t_rel + 10_300 * MS).contains(&t_res),
+            "pc_back {pc_back}: restarted {} ms after the first try",
+            (t_res - t_rel) / MS
+        );
+        assert!(s.halted(), "pc_back {pc_back}");
+        assert_eq!(s.p().restarts(), 1);
+        let calls = s.p().calls();
+        let r = calls.iter().position(|c| c.what == Call::Restart).unwrap();
+        assert_eq!(
+            calls[r - 1].what,
+            Call::Delay(100),
+            "the LOG frames leave first"
+        );
+        // The log is not flooded by a link that stays up: a few lines for 10 tries.
+        assert!(
+            n(&s, "standby: Switch link still up") <= 5,
+            "pc_back {pc_back}: {:#?}",
+            s.logs()
+        );
+        assert_eq!(n(&s, "watchdog"), 0);
+        // The bond is in NVS: the boot path takes it from there.
+        assert_eq!(s.p().store.addr_of("host"), Some(SWITCH_ADDR));
+    }
+}
+
+#[test]
+fn s16_a_release_with_no_acl_record_tries_the_hid_close_then_restarts_after_2s() {
+    // The stack has no ACL record for the link the HID layer holds: the ACL disconnect cannot be sent.
+    let (mut s, t_end) = standby_streaming(8_000 * MS);
+    s.p().stack.acl_disconnect_ok.set(false);
+    s.p().stack.disconnect_silent.set(true);
+    s.run_until(t_end + 6_000 * MS);
+    let t_rel = first(&s, RELEASED);
+    first(&s, "standby: ACL disconnect not sent");
+    let t_res = first(
+        &s,
+        "standby: Switch link still up after 2 s, restarting the firmware",
+    );
+    assert!(
+        (t_rel + 2_000 * MS..=t_rel + 2_300 * MS).contains(&t_res),
+        "{} ms",
+        (t_res - t_rel) / MS
+    );
+    assert!(
+        n_calls(&s, |c| *c == Call::Disconnect) >= 1,
+        "the HID close was tried"
+    );
+    assert!(s.halted());
+
+    // When the HID close works the link drops after a second and nothing restarts.
+    let (mut s, t_end) = standby_streaming(8_000 * MS);
+    s.p().stack.acl_disconnect_ok.set(false);
+    s.run_until(t_end + 6_000 * MS);
+    assert!(!s.bridge.is_connected());
+    assert!(s.bridge.is_standby());
     assert_eq!(s.p().restarts(), 0);
 }
 
@@ -3520,4 +3610,647 @@ fn s16_the_idle_time_is_a_tunable_and_zero_switches_the_rule_off() {
     s.run_for_ms(60_000);
     assert!(s.bridge.is_connected());
     assert_eq!(n(&s, "standby"), 0);
+}
+
+// ---- S16: the stack's task against the manager ----
+//
+// On the ESP32 the stack's task (BTC, core 0) and the manager (core 1) run at the same time. The
+// simulation plays one task at a time, so these tests put a manager pass, with the PC's INPUT just in,
+// at every point where the stack's task calls into the platform (a frame, a stack call) while it handles
+// one event. Whatever the order, the end state must be consistent: the scan mode matches the state, and a
+// PC that is present is paged.
+
+/// A second core: one manager pass at one point of the stack's task.
+#[derive(Default)]
+struct Race {
+    /// Time the window opened, 0 = not yet.
+    armed_at: Cell<i64>,
+    /// Points seen since the window opened.
+    seen: Cell<usize>,
+    fired: Cell<bool>,
+    busy: Cell<bool>,
+}
+
+type Arm = fn(&Probe<'_>, &Bridge<FakePlatform>) -> bool;
+
+/// Open the window at the first stack-task point `arm` accepts, keep it open `window_us`, and at point
+/// number `target` of it (counting the first as 0) run `on_input` (if `fresh`) and a manager pass.
+fn install_race(s: &Sim, target: Option<usize>, fresh: bool, arm: Arm, window_us: i64) -> Rc<Race> {
+    let race = Rc::new(Race::default());
+    let weak = Rc::downgrade(&s.bridge);
+    let r = Rc::clone(&race);
+    s.p().set_probe(move |probe: &Probe<'_>| {
+        let Some(b) = weak.upgrade() else { return };
+        let p = b.platform();
+        if r.busy.get() || p.ctx() != Ctx::Btc {
+            return;
+        }
+        if r.armed_at.get() == 0 {
+            if !arm(probe, &b) {
+                return;
+            }
+            r.armed_at.set(p.clock.get().max(1));
+        } else if p.clock.get() > r.armed_at.get() + window_us {
+            return;
+        }
+        let k = r.seen.get();
+        r.seen.set(k + 1);
+        if Some(k) == target && !r.fired.get() {
+            r.fired.set(true);
+            r.busy.set(true);
+            if fresh {
+                p.set_ctx(Ctx::Rx);
+                b.on_input(&Sim::pad_payload(7));
+            }
+            p.set_ctx(Ctx::Mgr);
+            b.mgr_poll();
+            p.set_ctx(Ctx::Btc);
+            r.busy.set(false);
+        }
+    });
+    race
+}
+
+/// The scan mode as the stack holds it: `(connectable, discoverable)`.
+fn scan(s: &Sim) -> (bool, bool) {
+    let v = s.p().stack.scan.get();
+    (v.conn_mode != 0, v.disc_mode != 0)
+}
+
+/// Not stranded: linked, or paging with the scan mode that goes with it (connectable).
+fn assert_paging_or_linked(s: &Sim, what: &str) {
+    let ok = s.bridge.is_connected()
+        || (s.bridge.state() == STATE_CONNECTING && scan(s) == (true, false));
+    assert!(
+        ok,
+        "{what}: state {} connected {} standby {} scan {:?}\n{:#?}",
+        s.bridge.state(),
+        s.bridge.is_connected(),
+        s.bridge.is_standby(),
+        scan(s),
+        s.logs()
+    );
+    assert!(!s.bridge.is_standby(), "{what}: the PC is present");
+}
+
+/// The point where the stack's task starts to handle a close.
+fn at_close_handler(p: &Probe<'_>, b: &Bridge<FakePlatform>) -> bool {
+    matches!(p, Probe::Call(Call::ResetHidFlagsIfIdle)) && b.is_connected()
+}
+
+/// A streaming link that the PC left 2 s ago: the release is under way, and the PC comes back at the
+/// very moment the close arrives (`target`: where the manager pass runs inside the close handler).
+fn release_race(target: Option<usize>) -> (Sim, Rc<Race>) {
+    let (mut s, t_end) = standby_streaming(8_000 * MS);
+    // The page of the pass inside the handler goes unanswered, so the state it leaves is the end state.
+    s.p()
+        .stack
+        .connect_plan
+        .borrow_mut()
+        .push_back(ConnectPlan::Silent);
+    let race = install_race(
+        &s,
+        target,
+        true,
+        |p, b| at_close_handler(p, b) && b.is_standby(),
+        20 * MS,
+    );
+    s.pad(t_end + 2_300 * MS, t_end + 60_000 * MS, 4 * MS, 0);
+    s.run_until(t_end + 6_000 * MS);
+    (s, race)
+}
+
+#[test]
+fn s16_a_manager_pass_anywhere_in_the_close_handler_never_strands_a_released_link() {
+    let (_, dry) = release_race(None);
+    let points = dry.seen.get();
+    assert!(points >= 3, "the close handler has {points} points");
+    for k in 0..points {
+        let (s, race) = release_race(Some(k));
+        assert!(race.fired.get(), "point {k}");
+        assert_paging_or_linked(&s, &format!("pass at point {k} of {points}"));
+        assert!(connects(&s).len() >= 2, "point {k}: paged again");
+    }
+}
+
+/// Boot with a stored host and no INPUT; the first INPUT arrives at point `target` of the registration.
+fn boot_race(target: Option<usize>) -> (Sim, Rc<Race>) {
+    let mut s = standby_host();
+    s.p()
+        .stack
+        .connect_plan
+        .borrow_mut()
+        .push_back(ConnectPlan::Silent);
+    let race = install_race(
+        &s,
+        target,
+        true,
+        |p, _| matches!(p, Probe::Call(Call::SetDefaultPolicy(_))),
+        MS,
+    );
+    s.boot();
+    let t0 = s.now();
+    s.pad(t0 + 3 * MS, t0 + 60_000 * MS, 4 * MS, 0); // the PC streams from just after the registration
+    s.run_for_ms(3_000);
+    (s, race)
+}
+
+#[test]
+fn s16_a_manager_pass_anywhere_in_the_registration_never_strands_the_boot() {
+    let (_, dry) = boot_race(None);
+    let points = dry.seen.get();
+    assert!(points >= 2, "the registration has {points} points");
+    for k in 0..points {
+        let (s, race) = boot_race(Some(k));
+        assert!(race.fired.get(), "point {k}");
+        assert_paging_or_linked(&s, &format!("pass at point {k} of {points}"));
+        assert_eq!(connects(&s).len(), 1, "point {k}: one page, no answer");
+    }
+}
+
+/// A pad length for `standby_streaming` for which 2.005 s after its last frame the manager has not released
+/// the link yet: its passes are on a 200 ms grid, so most lengths leave a gap, and the run is deterministic.
+fn pad_with_a_gap_before_the_release() -> i64 {
+    (0..40)
+        .map(|i| 8_000 * MS + i * 13 * MS)
+        .find(|&len| {
+            let (mut s, t_end) = standby_streaming(len);
+            s.run_until(t_end + 2_005 * MS);
+            !s.bridge.is_standby()
+        })
+        .expect("a pad length with a gap before the release pass")
+}
+
+/// A streaming link; the Switch drops it plain (not our release) at the moment the PC counts as gone, and
+/// the manager pass (the PC absent) runs at point `target` of the close handler.
+fn leaving_race(target: Option<usize>) -> (Sim, Rc<Race>) {
+    let (mut s, t_end) = standby_streaming(pad_with_a_gap_before_the_release());
+    let race = install_race(
+        &s,
+        target,
+        false,
+        |p, b| at_close_handler(p, b) && !b.is_standby(),
+        20 * MS,
+    );
+    s.run_until(t_end + 2_005 * MS);
+    assert!(!s.bridge.is_standby(), "the release has not run yet");
+    s.hid(
+        0,
+        OwnedHid::Close {
+            conn: ConnState::Disconnected,
+        },
+    );
+    s.run_until(t_end + 8_000 * MS);
+    (s, race)
+}
+
+#[test]
+fn s16_a_manager_pass_anywhere_while_a_dropped_link_is_re_paged_ends_in_a_hidden_standby() {
+    let (_, dry) = leaving_race(None);
+    let points = dry.seen.get();
+    assert!(points >= 4, "the close handler has {points} points");
+    for k in 0..points {
+        let (s, race) = leaving_race(Some(k));
+        assert!(race.fired.get(), "point {k}");
+        let what = format!("pass at point {k} of {points}");
+        assert!(s.bridge.is_standby(), "{what}\n{:#?}", s.logs());
+        assert_eq!(s.bridge.state(), STATE_IDLE, "{what}");
+        assert!(!s.bridge.is_connected(), "{what}");
+        assert_eq!(scan(&s), (false, false), "{what}: hidden in standby");
+        assert_eq!(connects(&s).len(), 1, "{what}: nobody pages the Switch");
+        assert_eq!(s.p().restarts(), 0, "{what}");
+    }
+}
+// ---- S16: links nobody asked for, and the paths around standby ----
+
+/// The STATUS states sent from `t_us` on.
+fn status_states_from(s: &Sim, t_us: i64) -> Vec<u8> {
+    s.p()
+        .host
+        .of_type(T_STATUS)
+        .iter()
+        .filter(|r| r.t_us >= t_us)
+        .map(|r| r.what.payload[0])
+        .collect()
+}
+
+#[test]
+fn s16_a_page_the_switch_answers_after_the_pc_left_is_released_at_once_without_a_phantom_controller(
+) {
+    let mut s = standby_host();
+    // The Switch answers the page 2.5 s after it, the pad stops after 0.1 s.
+    s.p().stack.default_connect.set(ConnectPlan::Open {
+        after_us: 2_500 * MS,
+    });
+    s.boot();
+    s.run_for_ms(1_000);
+    let t = s.now();
+    s.pad(t + MS, t + 100 * MS, 4 * MS, 0);
+    s.run_for_ms(6_000);
+
+    first(
+        &s,
+        "standby: no input from the PC for 2 s, not paging the Switch",
+    );
+    let t_open = first(&s, "connected to 48:F1:EB:11:22:33");
+    assert!(
+        t_open >= t + 2_500 * MS,
+        "the Switch answers after the standby"
+    );
+    let t_notice = first(
+        &s,
+        "standby: Switch link opened while the PC is absent, releasing it",
+    );
+    assert!((t_open - MS..=t_open + MS).contains(&t_notice));
+    // The ACL disconnect is asked for in the same event (the stack's task, no post to its own queue),
+    // before anything is announced.
+    let acl = calls_of(&s, |c| *c == Call::AclDisconnect);
+    assert_eq!(acl.len(), 1);
+    assert_eq!(acl[0].ctx, Ctx::Btc);
+    assert!(
+        (t_open - MS..=t_open + MS).contains(&acl[0].t_us),
+        "{acl:?}"
+    );
+    assert_eq!(
+        n_calls(&s, |c| matches!(
+            c,
+            Call::Post {
+                op: QuirkOp::ReleaseLink,
+                ..
+            }
+        )),
+        0
+    );
+    // No STATUS 3 or 4 push, no 0x30, no reply to the Switch's handshake.
+    assert!(
+        status_states_from(&s, t_open - 10 * MS)
+            .iter()
+            .all(|st| *st == STATE_IDLE),
+        "{:?}",
+        status_states_from(&s, t_open - 10 * MS)
+    );
+    assert!(s.p().reports(0x30).is_empty(), "no phantom controller");
+    // The link is gone, the bridge is in a hidden standby, the stored Switch is the same one.
+    assert!(!s.bridge.is_connected());
+    assert!(s.bridge.is_standby());
+    assert_eq!(s.bridge.state(), STATE_IDLE);
+    assert_eq!(scan(&s), (false, false));
+    assert_eq!(s.p().store.addr_of("host"), Some(SWITCH_ADDR));
+    assert_eq!(connects(&s).len(), 1);
+    assert_eq!(s.p().restarts(), 0);
+    assert_eq!(n(&s, "watchdog"), 0);
+}
+
+#[test]
+fn s16_a_link_the_switch_opens_in_standby_is_released_within_200ms_and_never_shows_as_connected() {
+    let mut s = standby_host();
+    s.boot();
+    s.run_for_ms(5_000);
+    assert!(s.bridge.is_standby());
+    let t = s.now();
+    s.switch_opens(MS, SWITCH_ADDR);
+    s.run_for_ms(400);
+
+    let t_open = t + MS;
+    let acl = call_times(&s, |c| *c == Call::AclDisconnect);
+    assert_eq!(acl.len(), 1);
+    assert!(
+        acl[0] - t_open < 200 * MS,
+        "released {} ms after the open",
+        (acl[0] - t_open) / MS
+    );
+    assert!(!s.bridge.is_connected(), "the link is gone");
+    first(&s, "acl disconnected, reason 0x116");
+    assert!(
+        status_states_from(&s, t).iter().all(|st| *st == STATE_IDLE),
+        "no STATUS 3 or 4: {:?}",
+        status_states_from(&s, t)
+    );
+    assert!(s.p().reports(0x30).is_empty());
+    assert!(s.bridge.is_standby());
+    assert_eq!(s.bridge.state(), STATE_IDLE);
+    assert_eq!(scan(&s), (false, false));
+    assert_eq!(connects(&s).len(), 0, "nobody pages the Switch back");
+
+    // A link of another device in the same race does not replace the stored Switch.
+    let t = s.now();
+    s.switch_opens(MS, [0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
+    s.run_for_ms(400);
+    assert_eq!(s.p().store.addr_of("host"), Some(SWITCH_ADDR));
+    assert_eq!(s.bridge.host(), SWITCH_ADDR);
+    assert!(!s.bridge.is_connected());
+    assert!(status_states_from(&s, t).iter().all(|st| *st == STATE_IDLE));
+    assert_eq!(s.p().restarts(), 0);
+}
+
+#[test]
+fn s16_a_wake_attempt_that_the_pc_leaves_keeps_the_switch_asleep() {
+    let (mut s, t_end) = standby_streaming(14_000 * MS);
+    s.switch_sub(MS, 0x99, 0x06, &[0x00]); // the Switch goes to sleep
+    s.run_for_ms(1_000);
+    assert!(s.bridge.is_asleep());
+    // A button wakes the firmware; the Switch does not answer, the 30 s wake attempt runs.
+    s.p().stack.default_connect.set(ConnectPlan::Silent);
+    s.input_at(s.now() + MS, press_a());
+    s.run_for_ms(100);
+    first(&s, "button pressed while idle: reconnecting");
+    assert_eq!(s.bridge.state(), STATE_CONNECTING);
+    assert!(!s.bridge.is_asleep());
+    let pages = connects(&s).len();
+
+    // The pad ends 2 s before: the PC leaves in the middle of the attempt.
+    s.run_until(t_end + 3_000 * MS);
+    first(
+        &s,
+        "standby: no input from the PC for 2 s, not paging the Switch",
+    );
+    assert!(s.bridge.is_standby());
+    assert!(
+        s.bridge.is_asleep(),
+        "the wake attempt ends asleep, not awake"
+    );
+    assert_eq!(s.bridge.state(), STATE_IDLE);
+    assert_eq!(scan(&s), (false, false));
+    // The attempt does not end by itself later, and nothing pages the Switch.
+    s.run_until(t_end + 50_000 * MS);
+    assert_eq!(n(&s, "no reconnect after"), 0);
+    assert_eq!(connects(&s).len(), pages);
+    assert!(s.bridge.is_standby() && s.bridge.is_asleep());
+
+    // The PC returns with nothing pressed: connectable, still waiting for a button.
+    pad_again(&mut s, 3_000 * MS);
+    s.run_for_ms(1_000);
+    first(
+        &s,
+        "input from the PC: Switch asleep, idle until a button is pressed",
+    );
+    assert!(!s.bridge.is_standby() && s.bridge.is_asleep());
+    assert_eq!(scan(&s), (true, false), "connectable");
+    assert_eq!(s.bridge.state(), STATE_IDLE);
+    assert_eq!(connects(&s).len(), pages);
+    s.input_at(s.now() + MS, press_a());
+    s.run_for_ms(100);
+    assert_eq!(n(&s, "button pressed while idle: reconnecting"), 2);
+    assert_eq!(connects(&s).len(), pages + 1);
+}
+
+#[test]
+fn s16_a_sleep_request_in_the_same_poll_as_the_release_wins_and_leaves_the_switch_asleep() {
+    let (mut s, t_end) = standby_streaming(pad_with_a_gap_before_the_release());
+    s.run_until(t_end + 2_005 * MS);
+    assert!(!s.bridge.is_standby(), "the release has not run yet");
+    // 0x06 wakes the manager at once: the PC is absent by now, so the pass that closes the link for the
+    // sleep is also the one that would release it.
+    s.switch_sub(MS, 0x99, 0x06, &[0x00]);
+    s.run_until(t_end + 6_000 * MS);
+
+    assert_eq!(n(&s, RELEASED), 0, "the sleep path owns the close");
+    assert_eq!(n_calls(&s, |c| *c == Call::Disconnect), 1);
+    assert_eq!(
+        n_calls(&s, |c| *c == Call::AclDisconnect),
+        0,
+        "no second close"
+    );
+    first(
+        &s,
+        "disconnected, Switch asleep: idle until a button is pressed",
+    );
+    first(
+        &s,
+        "standby: no input from the PC for 2 s, not paging the Switch",
+    );
+    assert!(s.bridge.is_standby() && s.bridge.is_asleep());
+    assert_eq!(s.bridge.state(), STATE_IDLE);
+    assert_eq!(scan(&s), (false, false));
+    assert_eq!(s.p().restarts(), 0);
+    assert_eq!(connects(&s).len(), 1);
+}
+
+#[test]
+fn s16_the_switch_removing_us_in_standby_opens_pairing_mode_without_the_pc() {
+    // Kept on purpose: a Switch that unplugs the virtual cable means "forget this controller", with the
+    // PC or without it. The bond is gone, so there is nothing to page and the ESP32 waits to be paired.
+    let mut s = standby_host();
+    s.boot();
+    s.run_for_ms(3_000);
+    assert!(s.bridge.is_standby());
+    s.hid(MS, OwnedHid::VcUnplug { status: 0 });
+    s.run_for_ms(2_000);
+
+    first(&s, "Switch unplugged us; waiting for pairing");
+    assert!(!s.bridge.has_host());
+    assert_eq!(s.p().store.addr_of("host"), None);
+    assert!(!s.bridge.is_standby(), "pairing ignores the PC");
+    assert_eq!(s.bridge.state(), STATE_PAIRING);
+    assert_eq!(scan(&s), (true, true), "discoverable and connectable");
+    s.run_for_ms(20_000); // no INPUT at all
+    assert_eq!(s.bridge.state(), STATE_PAIRING);
+    assert_eq!(*visibilities(&s).last().unwrap(), Visibility::Discoverable);
+    assert_eq!(connects(&s).len(), 0);
+}
+
+// The rules of S08, S12 and S13 with the real defaults and a pad that runs the whole time (the PC is
+// present, so standby never starts): the host-presence code must not disturb them.
+
+#[test]
+fn s16_the_watchdog_stages_with_the_real_defaults_and_a_pad() {
+    let mut s = standby_host();
+    s.p().stack.refuse_until_us.set(i64::MAX / 2);
+    s.p().stack.acl_silent.set(true);
+    s.boot();
+    let t0 = s.now();
+    s.pad(t0 + 3 * MS, t0 + 30_000 * MS, 4 * MS, 0);
+    s.run_for_ms(8_000);
+
+    let t_open = first(&s, "connected to 48:F1:EB:11:22:33");
+    let at = |t: i64| (t - t_open) / MS;
+    let t_rep = first_starting(&s, "watchdog: link stuck, repair: ");
+    let t_dis = first_starting(&s, "watchdog: no report accepted");
+    let t_res = first(&s, "watchdog: link stuck again, restarting the firmware");
+    assert!(
+        (1_500..1_800).contains(&at(t_rep)),
+        "repair {} ms",
+        at(t_rep)
+    );
+    assert!(
+        (2_500..2_800).contains(&at(t_dis)),
+        "disconnect {} ms",
+        at(t_dis)
+    );
+    assert!(
+        (4_500..4_800).contains(&at(t_res)),
+        "restart {} ms",
+        at(t_res)
+    );
+    assert!(s.halted());
+    assert!(!s.bridge.is_standby(), "the PC was present all along");
+    assert_eq!(n(&s, "standby: no input"), 0);
+}
+
+#[test]
+fn s16_failed_pages_retry_after_1_5_3_3_3_5_5_s_with_the_real_defaults_and_a_pad() {
+    let mut s = standby_host();
+    for _ in 0..7 {
+        s.p()
+            .stack
+            .connect_plan
+            .borrow_mut()
+            .push_back(ConnectPlan::Fail {
+                status: 1,
+                after_us: 40 * MS,
+            });
+    }
+    s.boot();
+    let t0 = s.now();
+    s.pad(t0 + 3 * MS, t0 + 70_000 * MS, 4 * MS, 0);
+    s.run_for_ms(60_000);
+    let c = connects(&s);
+    assert!(c.len() >= 7, "{c:?}");
+    let delays = [1500, 3000, 3000, 3000, 5000, 5000];
+    for (i, want) in delays.iter().enumerate() {
+        let d = c[i + 1] - c[i] - 40 * MS;
+        assert!(
+            (want * MS..=want * MS + 250 * MS).contains(&d),
+            "attempt {}: {} ms after the failure, wanted {want} ms",
+            i + 2,
+            d / MS
+        );
+    }
+    assert_eq!(n(&s, "connect failed (status 1)"), 3);
+    assert_eq!(s.bridge.state(), STATE_HANDSHAKE);
+    assert!(!s.bridge.is_standby(), "the PC was present all along");
+    assert_eq!(n(&s, "standby: no input"), 0);
+}
+
+#[test]
+fn s16_a_wake_the_switch_does_not_answer_gives_up_after_30s_with_the_real_defaults_and_a_pad() {
+    let (mut s, _) = standby_streaming(80_000 * MS);
+    s.switch_sub(MS, 0x99, 0x06, &[0x00]);
+    s.run_for_ms(1_000);
+    assert!(s.bridge.is_asleep());
+    s.p().stack.default_connect.set(ConnectPlan::Silent);
+    s.input_at(s.now() + MS, press_a());
+    s.run_for_ms(29_500);
+    assert_eq!(s.bridge.state(), STATE_CONNECTING, "still trying at 29.5 s");
+    assert_eq!(n(&s, "no reconnect after"), 0);
+    s.run_for_ms(1_000);
+    let t_give = first(
+        &s,
+        "no reconnect after 30 s: idle until a button is pressed",
+    );
+    let t_wake = first(&s, "button pressed while idle: reconnecting");
+    assert!(
+        (t_wake + 30_000 * MS..=t_wake + 30_200 * MS).contains(&t_give),
+        "gave up {} ms after the wake",
+        (t_give - t_wake) / MS
+    );
+    assert_eq!(s.bridge.state(), STATE_IDLE);
+    assert!(s.bridge.is_asleep());
+    assert!(!s.bridge.is_standby(), "the PC is present");
+    assert_eq!(scan(&s), (true, false));
+    s.input_at(s.now() + MS, press_a());
+    s.run_for_ms(50);
+    assert_eq!(n(&s, "button pressed while idle"), 2);
+    assert_eq!(s.bridge.state(), STATE_CONNECTING);
+}
+
+#[test]
+fn s16_standby_ends_the_strike_count_of_the_watchdog() {
+    // A stuck link: the watchdog drops it (strike 1). The PC leaves (standby), comes back, the next link
+    // is stuck too: that is the first strike of a new count, not a restart.
+    let mut s = standby_host();
+    s.p().stack.refuse_until_us.set(i64::MAX / 2);
+    s.boot();
+    let t0 = s.now();
+    s.pad(t0 + 3 * MS, t0 + 3_000 * MS, 4 * MS, 0);
+    s.run_until(t0 + 12_000 * MS);
+    assert_eq!(
+        n(
+            &s,
+            "watchdog: no report accepted for 2500 ms, dropping the link (1)"
+        ),
+        1,
+        "{:#?}",
+        s.logs()
+    );
+    first(&s, RELEASED);
+    assert!(s.bridge.is_standby());
+    assert!(!s.halted());
+
+    // Back for good: the next link is stuck again.
+    let t = s.now();
+    s.pad(t + MS, t + 30_000 * MS, 4 * MS, 0);
+    s.run_for_ms(6_000);
+    assert_eq!(
+        n(
+            &s,
+            "watchdog: no report accepted for 2500 ms, dropping the link (1)"
+        ),
+        2,
+        "the count started over: {:#?}",
+        s.logs()
+    );
+    assert_eq!(s.p().restarts(), 0);
+}
+
+#[test]
+fn s16_standby_logs_the_controllers_own_scan_enable_as_proof_and_never_cycles_it() {
+    let mut s = standby_host();
+    s.boot();
+    s.run_for_ms(3_000);
+    assert!(s.bridge.is_standby());
+    // Read Scan Enable: 00 = neither inquiry nor page scan.
+    first(&s, "hci 0x0C19 status 0x00: 00 ");
+    first(
+        &s,
+        "btm: disc 0 inq 18/2048 conn 0 page 18/2048 cod 0x002508",
+    );
+    assert_eq!(visibilities(&s), vec![Visibility::Hidden]);
+
+    // A CoD rewrite while hidden: the scan-enable cycle (which switches scanning back on from BTM's
+    // possibly stale view) is not run in standby.
+    s.p().stack.scan.set(procon_fw_core::hal::ScanState {
+        cod: 0x000508,
+        ..s.p().stack.scan.get()
+    });
+    assert!(s.run_until_true(400 * MS, |s| n_calls(s, |c| *c == Call::SetCod) > 0));
+    let mut v = s.p().stack.scan.get();
+    v.conn_mode = 1; // a stale view of the scan mode
+    s.p().stack.scan.set(v);
+    s.run_for_ms(1_000);
+    assert_eq!(
+        n_calls(&s, |c| matches!(c, Call::Hci { opcode: 0x0C1A, .. })),
+        0,
+        "no scan-enable cycle in standby"
+    );
+    assert_eq!(scan(&s), (false, false), "and the standby hid it again");
+}
+
+#[test]
+fn s16_a_scan_mode_call_that_fails_in_standby_is_logged_and_tried_again() {
+    let mut s = standby_host();
+    s.p().stack.visibility_err.set(Some(0x103));
+    s.boot();
+    s.run_for_ms(1_000);
+    first(&s, "standby: set_scan_mode(hidden) failed 0x103");
+    s.p().stack.visibility_err.set(None);
+    // The stack still holds the scan mode of the boot (connectable): the manager hides it on a later pass.
+    let mut v = s.p().stack.scan.get();
+    v.conn_mode = 1;
+    s.p().stack.scan.set(v);
+    s.run_for_ms(500);
+    assert_eq!(scan(&s), (false, false));
+}
+
+#[cfg(feature = "debug-cmds")]
+#[test]
+fn s16_debug_command_0x77_in_standby_does_not_blame_the_watchdog() {
+    let mut s = standby_host();
+    s.boot();
+    s.run_for_ms(1_000);
+    s.p().stack.acl_disconnect_ok.set(false);
+    s.command_at(s.now() + MS, 0x77);
+    s.run_for_ms(500);
+    first(&s, "standby: ACL disconnect not sent");
+    assert_eq!(n(&s, "watchdog: ACL disconnect not sent"), 0);
 }

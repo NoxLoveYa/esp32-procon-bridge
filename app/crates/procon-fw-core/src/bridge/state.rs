@@ -302,15 +302,24 @@ pub(crate) struct Flags {
 
     /// Standby: the PC is not present (no INPUT for `host_idle_ms`), so the Switch is neither paged nor
     /// allowed to connect: not connectable, not discoverable, STATUS 0. Cleared by pairing mode and when the
-    /// PC is present again.
+    /// PC is present again. The manager task decides it (enters and leaves); the stack's task only reads it.
     pub standby: Flag,
     /// The RX task already woke the manager for the first INPUT of a standby.
     pub standby_woken: Flag,
     /// The live link came up from pairing mode: the PC rule waits until it has streamed once.
     pub pair_link: Flag,
-    /// Attempts made to release the live link for standby, and when the next one is due (ms).
+    /// Attempts made to release the live link for standby, when the next one is due and when the first one
+    /// was made (ms).
     pub release_tries: Cnt,
     pub release_at_ms: Cnt,
+    pub release_since_ms: Cnt,
+    /// The stack had no ACL record to disconnect (the stack's task found none): the link is not what the
+    /// HID layer believes it is.
+    pub release_no_acl: Flag,
+    /// The HID app is registered: from now on the manager repairs a state that no task owns.
+    pub registered: Flag,
+    /// Boot with a stored host and no INPUT: the manager enters standby (the stack's task only asks).
+    pub boot_req: Flag,
 
     /// 0 = nothing to log.
     pub log_cod_at_ms: Cnt,
@@ -372,6 +381,10 @@ impl Flags {
             pair_link: Flag::new(false),
             release_tries: Cnt::new(0),
             release_at_ms: Cnt::new(0),
+            release_since_ms: Cnt::new(0),
+            release_no_acl: Flag::new(false),
+            registered: Flag::new(false),
+            boot_req: Flag::new(false),
             log_cod_at_ms: Cnt::new(0),
             #[cfg(feature = "debug-cmds")]
             debug_no_flag_fix: Flag::new(false),

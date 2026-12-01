@@ -198,7 +198,8 @@ tunables! {
     // ---- host presence (not in the C firmware) ----
     /// The PC is present while an INPUT frame arrived within this long. The firmware pages the stored
     /// Switch only while it is, and releases the link (standby) when it is not. 0 = always present: page at
-    /// boot and never release, as firmware 0.4.0 did.
+    /// boot and never release, as firmware 0.4.0 did. Otherwise 500 or more (the manager looks every 200 ms:
+    /// anything below would flap with a PC that sends INPUT at 8 ms); see [`Tunables::validate`].
     host_idle_ms, "PROCON_HOST_IDLE_MS", 2000, 0, 60000;
 }
 
@@ -220,7 +221,11 @@ impl Tunables {
         Self::flag(self.spi_serial)
     }
 
-    /// Check every field against its range. `Ok` for [`Tunables::DEFAULT`].
+    /// The shortest `host_idle_ms` that is not 0 (off): the manager that decides it polls every 200 ms.
+    pub const HOST_IDLE_MIN_MS: u32 = 500;
+
+    /// Check every field against its range, and the fields against each other. `Ok` for
+    /// [`Tunables::DEFAULT`].
     pub fn validate(&self) -> Result<(), &'static str> {
         for def in DEFS {
             match self.get(def.field) {
@@ -235,6 +240,9 @@ impl Tunables {
             && self.watch_disconnect_ms < self.watch_restart_ms)
         {
             return Err("watch_repair_ms");
+        }
+        if self.host_idle_ms != 0 && self.host_idle_ms < Self::HOST_IDLE_MIN_MS {
+            return Err("host_idle_ms");
         }
         Ok(())
     }
@@ -392,6 +400,25 @@ mod tests {
             ..Tunables::DEFAULT
         };
         assert_eq!(t.validate(), Err("task_core"));
+    }
+
+    #[test]
+    fn host_idle_ms_is_off_or_at_least_500() {
+        let with = |host_idle_ms| Tunables {
+            host_idle_ms,
+            ..Tunables::DEFAULT
+        };
+        assert_eq!(with(0).validate(), Ok(()), "0 = rule off");
+        assert_eq!(with(500).validate(), Ok(()));
+        assert_eq!(with(2000).validate(), Ok(()));
+        assert_eq!(with(60_000).validate(), Ok(()));
+        for bad in [1, 8, 200, 499] {
+            assert_eq!(with(bad).validate(), Err("host_idle_ms"), "{bad}");
+        }
+        // `set` only checks the range of the field; the build script runs `validate` after it.
+        let mut t = Tunables::DEFAULT;
+        assert_eq!(t.set("host_idle_ms", 100), Ok(()));
+        assert_eq!(t.validate(), Err("host_idle_ms"));
     }
 
     #[test]

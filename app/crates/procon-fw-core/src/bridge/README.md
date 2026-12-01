@@ -49,10 +49,25 @@ the send timer (`SendStep::Wait`), the manager's 200 ms and the status task's 1 
 [`standby.rs`](standby.rs): the Switch is paged, and may connect, only while an INPUT frame arrived within the
 `host_idle_ms` tunable (default 2000, `0` = always present). Otherwise the bridge is in standby: STATUS 0, scan mode
 hidden, no paging. Pairing mode ignores it, and so does the pairing link until it has streamed once. The decisions run in
-the manager (`standby_leave_poll` before the wake-up, `standby_enter_poll` after the disconnect request); `on_input` only
-wakes the manager for the first INPUT of a standby. A live link is released with `QuirkOp::ReleaseLink` (HCI Disconnect in
-the stack's task) after `closing` is set, so the watchdog sleeps and the bond stays. Tests: `s16_*` in `tests/sim.rs`,
-which run `Sim::standby()` (the real defaults); S01..S15 run `Sim::new()` with `host_idle_ms = 0`, the 0.4.0 behaviour.
+the manager (`standby_leave_poll` before the wake-up, `standby_repair_poll` after it, `standby_enter_poll` after the
+disconnect request); `on_input` only wakes the manager for the first INPUT of a standby. A live link is released with
+`QuirkOp::ReleaseLink` (HCI Disconnect in the stack's task) after `closing` is set, so the watchdog sleeps and the bond
+stays; a link that does not drop is also closed through the HID layer (third try) and ends in a restart (10 s, or 2 s
+without an ACL record). Tests: `s16_*` in `tests/sim.rs`, which run `Sim::standby()` (the real defaults); S01..S15 run
+`Sim::new()` with `host_idle_ms = 0`, the 0.4.0 behaviour.
+
+**One writer.** The manager task (core 1) is the only one that enters and leaves standby and that sets the STATUS and the
+scan mode of a standby; the stack's task (core 0) only reads `standby`. `on_disconnected` of a standby resets its counters
+and returns; `on_connected` of a standby (a late page answer, the Switch paging first) sets `closing` and does the ACL
+disconnect itself before `connected` (it is in the task that op runs in, and a post to its own queue could block it), and
+announces nothing (no STATUS 3). `RegisterApp` of a stored host with no INPUT sets
+`boot_req` and wakes the manager, which enters standby. Two transitions that cross the tasks can still interleave, so
+every manager pass repairs what one leaves behind: a standby whose state is not 0 or whose scan mode (`scan_state`) is not
+hidden is set back; an idle firmware with a stored host, no link, not asleep, not forgetting and not in standby (it can
+only be a write that landed last, `registered` is set at the end of `RegisterApp`) goes to standby or, with the PC present,
+to paging; LOG `standby: idle without a reason, back to standby` marks it (never in a normal run). `tests/sim.rs` puts a
+manager pass at every platform call of the stack's task while it handles a close and the registration
+(`FakePlatform::set_probe`, `Sim.bridge` is an `Rc`); `standby.rs` has unit tests of the repair.
 
 ### Deviations from the sketch of design 5.8 (each forced by the C code)
 
