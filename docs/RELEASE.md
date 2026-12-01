@@ -4,8 +4,9 @@ How a release of the desktop app ([`app/`](../app/README.md)) is built and publi
 is still unrecorded. Back to the [project README](../README.md). The design behind it is
 [APP-DESIGN.md](APP-DESIGN.md) section 2.4 and work package WP9.
 
-> Status: the first release is `v0.4.0`. Its draft was built by CI on 2026-12-01 and is not published yet. The record
-> at the end of this file holds only what a build and a run showed; nothing in it is filled in from memory.
+> Status: the releases so far are `v0.4.0` and `v0.5.0`. Their drafts were built by CI on 2026-12-01 and are not
+> published yet. The record at the end of this file holds only what a build and a run showed; nothing in it is filled
+> in from memory.
 
 ## What a release holds
 
@@ -188,6 +189,35 @@ hardware checklist of [APP-DESIGN.md](APP-DESIGN.md) section 12.3 and the latenc
 - Firmware manifest (checked after download): schema 2, `impl` `rust`, `version` `0.4.0`, `git` `96ce991`, protocol 2,
   board `esp32-devkit` (4MB): `bootloader.bin` at 4096 (18320 bytes), `partitions.bin` at 32768 (3072 bytes),
   `firmware.bin` at 65536 (821104 bytes).
+- Not run: the installer on a clean user account, the release exe on the hardware, the release notes (step 6 above
+  is still to do). The release is still a draft.
+
+### v0.5.0, draft release, 2026-12-01 (built by CI, not published)
+
+- Commits: `d10b34d` `feat(app): show the gyro on the live controller` (the last of the five commits pushed to `main`
+  after `3fc7a63`, pushed as `3fc7a63..d10b34d`), then `a33b622` `chore(release): 0.5.0` (the version in all places,
+  `CHANGELOG.md`, and `firmware/Cargo.lock` with the three path crates at 0.5.0, nothing else changed in it).
+- Tag: `v0.5.0`, annotated (tag object `6db0ebd`), on `a33b622`.
+- CI on `d10b34d`: [run 46759889551](https://github.com/NoxLoveYa/esp32-procon-bridge/actions/runs/46759889551), all
+  jobs passed. CI on `a33b622`: [run 46763170119](https://github.com/NoxLoveYa/esp32-procon-bridge/actions/runs/46763170119),
+  passed.
+- Release: [run 46765368442](https://github.com/NoxLoveYa/esp32-procon-bridge/actions/runs/46765368442), all 4 jobs
+  passed (`boards (validate, matrix)`, `firmware build (esp32-devkit)`, `app build (windows)`, `draft GitHub release`).
+- Draft: [v0.5.0](https://github.com/NoxLoveYa/esp32-procon-bridge/releases/tag/untagged-6ef0570ddf9360b134b3),
+  `isDraft` true. Files, with the SHA-256 the release reports (checked against the downloaded files):
+
+  | File | Bytes | SHA-256 |
+  |---|---|---|
+  | `Procon-Bridge_0.5.0_x64-setup.exe` | 3852023 | `a563321187c20958a151d844458e3f2df071eae79122561397d93ed396160076` |
+  | `Procon-Bridge-0.5.0-portable.zip` | 5123716 | `ffdcccab8b1f3c9e6efd5dae89d0104f1d0980ef9bfebfe8ac1fac7cd2532aeb` |
+  | `Procon-Bridge-firmware-0.5.0.zip` | 543874 | `621c40716dbebc0326c657cfaa226300e23516ebce6374480fae0f5fabe5b7bb` |
+  | `SHA256SUMS.txt` | 298 | `e3e093c31ded7f46c681953aa7463a3055f998d08eef565679b10d7525f86836` |
+
+- Firmware manifest (checked after download): schema 2, `impl` `rust`, `version` `0.4.0` (the `version` of
+  `firmware/Cargo.toml` was not bumped for this release, so it still reads 0.4.0 although the firmware changed; bump it
+  there when the firmware is next released), `git` `a33b622`, protocol 2, board `esp32-devkit` (4MB):
+  `bootloader.bin` at 4096 (18320 bytes), `partitions.bin` at 32768 (3072 bytes), `firmware.bin` at 65536 (824976
+  bytes).
 - Not run: the installer on a clean user account, the release exe on the hardware, the release notes (step 6 above
   is still to do). The release is still a draft.
 
