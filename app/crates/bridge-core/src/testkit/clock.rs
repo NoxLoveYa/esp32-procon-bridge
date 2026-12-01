@@ -31,11 +31,15 @@ impl VirtualClock {
 
     /// Move time forward by `seconds`, then run the hooks.
     pub fn advance(&self, seconds: f64) {
-        let _ = self
-            .bits
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |b| {
-                Some((f64::from_bits(b) + seconds).to_bits())
-            });
+        let mut cur = self.bits.load(Ordering::Acquire);
+        while let Err(seen) = self.bits.compare_exchange_weak(
+            cur,
+            (f64::from_bits(cur) + seconds).to_bits(),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            cur = seen;
+        }
         // Snapshot first: a hook may call `advance` or `add_hook` itself.
         let hooks: Vec<Hook> = self.hooks.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for hook in hooks {

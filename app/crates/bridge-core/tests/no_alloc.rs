@@ -75,11 +75,15 @@ struct StepClock(AtomicU64);
 
 impl StepClock {
     fn advance(&self, seconds: f64) {
-        let _ = self
-            .0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |b| {
-                Some((f64::from_bits(b) + seconds).to_bits())
-            });
+        let mut cur = self.0.load(Ordering::Acquire);
+        while let Err(seen) = self.0.compare_exchange_weak(
+            cur,
+            (f64::from_bits(cur) + seconds).to_bits(),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            cur = seen;
+        }
     }
 }
 

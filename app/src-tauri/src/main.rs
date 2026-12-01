@@ -118,6 +118,11 @@ fn shutdown(app: &AppHandle) {
     logging::flush();
 }
 
+// The crate is a dependency in every profile but only used in release builds (see `main`); naming it keeps
+// the `unused_dependencies` lint of newer Cargo quiet in debug builds.
+#[cfg(debug_assertions)]
+use tauri_plugin_single_instance as _;
+
 fn main() {
     let builder = tauri::Builder::default();
     // A relaunch while the app sits in the tray should surface that window, not start a second bridge.
