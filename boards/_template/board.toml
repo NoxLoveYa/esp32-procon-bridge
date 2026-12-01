@@ -1,0 +1,63 @@
+# Template for a new board. Copy this folder to boards/<id>/ and fill it in (docs/BOARDS.md, "Add a board").
+#
+#   1. Copy boards/_template/ to boards/<id>/ and change `id` below to <id>.
+#   2. Fill in every value. Delete the optional ones you do not know.
+#   3. Copy partitions.csv from boards/esp32-devkit/ unless your flash differs (never move `nvs`).
+#   4. cd app && cargo run -p procon-boards --example boards -- check ../boards
+#
+# This file is validated by CI for its shape (status = "planned": it is never built or offered).
+# The values below are the ESP32 DevKit's: they are examples, not defaults. A board needs only a
+# supported chip: Bluetooth Classic is required, so only the original ESP32 family works
+# (ESP32-S2/S3/C3/C6 and the other families are BLE only or have no Bluetooth: see docs/BOARDS.md).
+
+schema = 1                                # always 1; unknown keys are rejected
+id = "_template"                          # CHANGE: the folder name, 3-32 characters of a-z, 0-9 and "-"
+name = "Template board"                   # CHANGE: how the app shows the board
+status = "planned"                        # CHANGE: experimental while untested, supported once the hardware checklist passed
+aliases = []                              # optional: other names people know the board by
+maintainers = []                          # optional: GitHub handles of the people who can test it
+
+[chip]
+family = "esp32"                          # espflash chip name. Must have Bluetooth Classic: only "esp32" does
+cores = 2                                 # the firmware pins tasks to core 1: a single-core ESP32 (SOLO) is not supported
+min_revision = "1.0"                      # oldest chip revision you tested ("major.minor"); information only
+bt_classic = true                         # must be true: CI rejects a board without Bluetooth Classic
+
+[flash]
+method = "espflash"                       # the only method the app implements
+min_size = "4MB"                          # smallest flash the board ships with: 1MB, 2MB, 4MB, 8MB, 16MB, ...
+mode = "dio"                              # qio | qout | dio | dout (image header)
+freq = "40MHz"                            # 20MHz | 26MHz | 40MHz | 80MHz (image header)
+baud = 460800                             # serial speed while flashing
+bootloader_offset = 0x1000                # ESP32 classic: 0x1000
+partition_table_offset = 0x8000
+partitions = "partitions.csv"             # in this folder: copy esp32-devkit's
+app_partition = "factory"                 # the partition the application image goes to
+protect = ["nvs", "phy_init"]             # a normal flash never writes these; nvs holds the pairing and must be listed
+
+[usb]
+# USB-UART chips that boards like this carry. Hints for the app: the same chip is on many boards.
+bridges = [
+  { vid = 0x10C4, pid = 0xEA60, name = "CP210x" },
+]
+reset = "dtr-rts"                         # espflash's default reset sequence works
+
+[link]                                    # docs/PROTOCOL.md: the serial link to the PC
+uart = 0
+tx_pin = 1                                # the pins that the USB-UART chip is wired to
+rx_pin = 3
+baud = 921600
+
+[firmware]
+crate = "procon-firmware"                 # the platform crate that builds this board
+features = []                             # cargo features of that crate for this board; each must exist
+build = false                             # true: CI builds this board
+
+[pins]                                    # optional
+# status_led = { gpio = 2, active_high = true }   # only when verified on the board
+boot_button = 0
+
+[notes]                                   # optional
+text = """
+Say what the board is, what you tested it with, and anything odd (an auto-reset that fails, a needed button press).
+"""

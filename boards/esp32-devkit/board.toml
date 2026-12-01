@@ -1,0 +1,56 @@
+# ESP32 DevKit (ESP32-WROOM-32): the board the bridge was built and tested on.
+# Field reference: docs/BOARDS.md. Checked by `cargo run -p procon-boards --example boards -- check ../boards`.
+schema = 1
+id = "esp32-devkit"                       # = the folder name, [a-z0-9-]{3,32}
+name = "ESP32 DevKit (ESP32-WROOM-32)"
+status = "supported"                      # supported | experimental | planned
+aliases = ["Elegoo ESP32 starter kit board", "ESP32-DevKitC", "DOIT ESP32 DevKit V1", "NodeMCU-32S"]
+maintainers = ["@NoxLoveYa"]
+
+[chip]
+family = "esp32"                          # espflash chip name
+cores = 2                                 # the firmware pins tasks to core 1: a single-core ESP32 (SOLO) is not this board
+min_revision = "1.0"                      # oldest chip revision tested; information only
+bt_classic = true                         # required by the project: CI rejects false
+
+[flash]
+method = "espflash"                       # the only method the app implements
+min_size = "4MB"
+mode = "dio"
+freq = "40MHz"
+baud = 460800
+bootloader_offset = 0x1000
+partition_table_offset = 0x8000
+partitions = "partitions.csv"             # relative to this folder
+app_partition = "factory"
+protect = ["nvs", "phy_init"]             # a normal flash never writes these (nvs is erased only on request)
+
+[usb]                                     # hints only: these bridge chips are on many boards
+bridges = [
+  { vid = 0x10C4, pid = 0xEA60, name = "CP210x" },
+  { vid = 0x1A86, pid = 0x7523, name = "CH340" },
+  { vid = 0x1A86, pid = 0x55D4, name = "CH9102" },
+  { vid = 0x1A86, pid = 0x5523, name = "CH341" },
+]
+reset = "dtr-rts"                         # espflash's default reset sequence works
+
+[link]                                    # docs/PROTOCOL.md: UART0, the pins of the USB-UART bridge
+uart = 0
+tx_pin = 1
+rx_pin = 3
+baud = 921600
+
+[firmware]
+crate = "procon-firmware"                 # the platform crate that builds this board
+features = []                             # cargo features for this board
+build = true                              # CI builds it
+
+[pins]
+# status_led = { gpio = 2, active_high = true }   # not on every DevKit: left out until verified
+boot_button = 0
+
+[notes]
+text = """
+Any ESP32-WROOM-32 / WROVER board with a USB-UART chip on UART0 and 4 MB flash or more.
+Tested: Elegoo ESP32 (CP2102).
+"""
