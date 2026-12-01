@@ -1,123 +1,424 @@
-import { useShallow } from "zustand/react/shallow";
+import { memo, useEffect, useRef } from "react";
 import { useLive, useStore } from "../store";
-import { hatDirections, isDown, psStick, switchLabel, type Direction, type PadButton } from "../ui/pad";
+import { switchLabel, type Direction, type Layout, type PadButton } from "../ui/pad";
+import {
+  DPAD_ARM,
+  FACE_R,
+  STICK_CAP,
+  STICK_WELL,
+  VIEW,
+  artShape,
+  blankState,
+  capOffset,
+  geoOf,
+  isDs4,
+  mirrorBumper,
+  padFamily,
+  padFrameState,
+  paddlesPerGrip,
+  thresholdLevel,
+  touchArrow,
+  touchSpot,
+  type ArtShape,
+  type Bumper,
+  type Geo,
+  type PadFamily,
+  type PadFrameState,
+} from "../ui/padArt";
+import "./PadDiagram.css";
 
-const DPAD: Record<Direction, { x: number; y: number }> = {
-  up: { x: 89, y: 69 },
-  down: { x: 89, y: 105 },
-  left: { x: 67, y: 87 },
-  right: { x: 111, y: 87 },
+/** The longest the touchpad arrow gets (full deflection), in drawing units. */
+const ARROW_MAX = 24;
+const VB = `0 0 ${VIEW.w} ${VIEW.h}`;
+
+type Pt = readonly [number, number];
+
+/** A rounded plus for the d-pad, its corners rounded by the stroke's round join (the path is inset by `r`). */
+const plus = ([x, y]: Pt, arm: number, r: number): string => {
+  const a = arm / 2 - r;
+  const b = arm / 2 + arm - r;
+  return `M${x - a} ${y - b}H${x + a}V${y - a}H${x + b}V${y + a}H${x + a}V${y + b}H${x - a}V${y + a}H${x - b}V${y - a}H${x - a}Z`;
 };
 
-const BODY =
-  "M70 44H290Q310 44 318 66L346 168Q352 206 322 208Q298 210 286 190L268 160Q262 150 250 150H110Q98 150 92 160L74 190Q62 210 38 208Q8 206 14 168L42 66Q50 44 70 44Z";
+const bumperRect = (b: Bumper) => ({ x: b.cx - b.w / 2, y: b.cy - b.h / 2, width: b.w, height: b.h, rx: b.h / 2 });
+const turn = (b: Bumper): string => `rotate(${b.rot} ${b.cx} ${b.cy})`;
 
-/**
- * The pad as a drawing: every button lights up while it is held, with the name the Switch gives it under or beside it (it
- * follows the layout setting). The d-pad lights from the hat value, the sticks show their position and light when clicked.
- * Only what `useLive` selects here renders again: the buttons, the hat and the four stick bytes.
- */
-export function PadDiagram() {
-  const v = useLive(
-    useShallow((s) => ({
-      active: s.live !== null,
-      buttons: s.live?.ps.buttons ?? 0,
-      hat: s.live?.ps.hat ?? 8,
-      lx: s.live?.ps.lx ?? 128,
-      ly: s.live?.ps.ly ?? 128,
-      rx: s.live?.ps.rx ?? 128,
-      ry: s.live?.ps.ry ?? 128,
-      l2: s.live?.ps.l2 ?? 0,
-      r2: s.live?.ps.r2 ?? 0,
-    })),
-  );
-  const layout = useStore((s) => s.settings?.mapping.layout ?? "positional");
-  const threshold = useStore((s) => s.settings?.mapping.trigger_threshold ?? 30);
-  const on = (b: PadButton) => isDown(v.buttons, b);
-  const dirs = hatDirections(v.hat);
-  const label = (b: PadButton) => switchLabel(b, layout);
-  const l = psStick(v.lx, v.ly);
-  const r = psStick(v.rx, v.ry);
+// --- the still layer: the body and the bases of the controls; drawn once, it only changes with the controller -----------------
 
-  const shoulder = (b: PadButton, x: number, y: number) => {
-    const analog = b === "l2" ? v.l2 : b === "r2" ? v.r2 : 0;
-    const lit = on(b) || (analog > 0 && analog >= threshold);
-    return (
-      <g key={b} className="pd-btn" data-on={lit}>
-        <rect x={x} y={y} width={64} height={13} rx={6} />
-        <text x={x + 32} y={y + 9.5} className="pd-text">
-          {label(b)}
-        </text>
+const Under = memo(function Under({ family, geo, shape }: { family: PadFamily; geo: Geo; shape: ArtShape }) {
+  const per = paddlesPerGrip(family);
+  const id = (n: string) => `pa-${shape}-${n}`;
+  const [fx, fy] = geo.face;
+  const t = geo.touch;
+  const face: Pt[] = [
+    [fx, fy - 22],
+    [fx, fy + 22],
+    [fx - 22, fy],
+    [fx + 22, fy],
+  ];
+  return (
+    <svg className="pa-under" viewBox={VB} aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id={id("body")} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#323a47" />
+          <stop offset="0.45" stopColor="#222831" />
+          <stop offset="1" stopColor="#14181f" />
+        </linearGradient>
+        <radialGradient id={id("sheen")} gradientUnits="userSpaceOnUse" cx="200" cy="96" r="200" fx="170" fy="70">
+          <stop offset="0" stopColor="#fff" stopOpacity="0.07" />
+          <stop offset="1" stopColor="#fff" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id={id("rim")} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#fff" stopOpacity="0.34" />
+          <stop offset="0.5" stopColor="#fff" stopOpacity="0.1" />
+          <stop offset="1" stopColor="#fff" stopOpacity="0.04" />
+        </linearGradient>
+        <linearGradient id={id("btn")} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#2c3440" />
+          <stop offset="1" stopColor="#191e26" />
+        </linearGradient>
+        <linearGradient id={id("shoulder")} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#2a313c" />
+          <stop offset="1" stopColor="#1a1f27" />
+        </linearGradient>
+        <radialGradient id={id("well")} cx="0.5" cy="0.45" r="0.6">
+          <stop offset="0" stopColor="#07090c" />
+          <stop offset="0.7" stopColor="#0d1015" />
+          <stop offset="1" stopColor="#181d25" />
+        </radialGradient>
+        <linearGradient id={id("pad")} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#0b0e13" />
+          <stop offset="1" stopColor="#12161d" />
+        </linearGradient>
+        <linearGradient id={id("paddle")} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#262d37" />
+          <stop offset="1" stopColor="#10141a" />
+        </linearGradient>
+        <clipPath id={id("clip")}>
+          <path d={geo.body} />
+        </clipPath>
+        <filter id={id("blur")} x="-20%" y="-20%" width="140%" height="140%">
+          <feGaussianBlur stdDeviation="5" />
+        </filter>
+      </defs>
+
+      {per > 0 && (
+        <g className="pa-paddles">
+          {geo.paddles.slice(0, per).flatMap((p, i) =>
+            [p, mirrorBumper(p)].map((b, side) => <rect key={`${i}-${side}`} {...bumperRect(b)} transform={turn(b)} />),
+          )}
+        </g>
+      )}
+
+      <path className="pa-shadow" d={geo.body} />
+      <path d={geo.body} fill={`url(#${id("body")})`} />
+      <path d={geo.body} fill={`url(#${id("sheen")})`} />
+      <g clipPath={`url(#${id("clip")})`}>
+        <path d={geo.body} fill="none" stroke="#000" strokeOpacity="0.55" strokeWidth="18" filter={`url(#${id("blur")})`} />
       </g>
-    );
-  };
+      <path d={geo.body} fill="none" stroke={`url(#${id("rim")})`} strokeWidth="1.3" />
 
-  const face = (b: PadButton, x: number, y: number, glyph: string, lx: number, ly: number) => (
-    <g key={b} className="pd-btn" data-on={on(b)}>
-      <circle cx={x} cy={y} r={12} />
-      <path d={glyph} transform={`translate(${x} ${y})`} className="pd-glyph" />
-      <text x={lx} y={ly} className="pd-label">
+      {/* the shoulders: the trigger shapes, then the bumpers over them */}
+      {[geo.zl, geo.zr].map((d, i) => (
+        <path key={i} d={d} fill={`url(#${id("shoulder")})`} stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
+      ))}
+      {[geo.l1, geo.r1].map((b, i) => (
+        <rect key={i} {...bumperRect(b)} transform={turn(b)} fill={`url(#${id("shoulder")})`} stroke="rgba(255,255,255,0.14)" strokeWidth="1" />
+      ))}
+
+      {geo.lightbar && <rect x={geo.lightbar.x} y={geo.lightbar.y} width={geo.lightbar.w} height={geo.lightbar.h} rx={geo.lightbar.r} className="pa-lightbar" />}
+      <rect x={t.x} y={t.y} width={t.w} height={t.h} rx={t.r} fill={`url(#${id("pad")})`} stroke="rgba(155,140,255,0.34)" strokeWidth="1.1" />
+
+      {/* d-pad */}
+      <path d={plus(geo.dpad, DPAD_ARM, 3)} fill="rgba(255,255,255,0.12)" stroke="rgba(255,255,255,0.12)" strokeWidth="7" strokeLinejoin="round" />
+      <path d={plus(geo.dpad, DPAD_ARM, 3)} fill="#1f252e" stroke="#1f252e" strokeWidth="5" strokeLinejoin="round" />
+
+      {face.map(([x, y], i) => (
+        <circle key={i} cx={x} cy={y} r={FACE_R} fill={`url(#${id("btn")})`} stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
+      ))}
+
+      {[geo.create, geo.options].map(([x, y], i) => (
+        <circle key={i} cx={x} cy={y} r={8} fill={`url(#${id("btn")})`} stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
+      ))}
+      <circle cx={geo.home[0]} cy={geo.home[1]} r={9} fill={`url(#${id("btn")})`} stroke="rgba(255,255,255,0.14)" strokeWidth="1" />
+
+      {[geo.sticks.l, geo.sticks.r].map(([x, y], i) => (
+        <g key={i}>
+          <circle cx={x} cy={y} r={STICK_WELL + 2.5} fill="rgba(255,255,255,0.05)" />
+          <circle cx={x} cy={y} r={STICK_WELL} fill={`url(#${id("well")})`} stroke="rgba(0,0,0,0.6)" strokeWidth="1" />
+          <circle cx={x} cy={y} r={STICK_WELL - 5} fill="none" stroke="rgba(255,255,255,0.045)" strokeWidth="1" />
+        </g>
+      ))}
+    </svg>
+  );
+});
+
+// --- the live layer: what lights up and moves; its elements are updated by `paint`, React draws it once ------------------------
+
+const Text = ({ x, y, className, children }: { x: number; y: number; className: string; children: string }) => (
+  <text x={x} y={y} className={className} textAnchor="middle" dominantBaseline="central">
+    {children}
+  </text>
+);
+
+const Over = memo(function Over({
+  geo,
+  shape,
+  layout,
+  threshold,
+  caption,
+}: {
+  geo: Geo;
+  shape: ArtShape;
+  layout: Layout;
+  threshold: number;
+  caption: string | null;
+}) {
+  const id = (n: string) => `pa-${shape}-${n}`;
+  const label = (b: PadButton) => switchLabel(b, layout);
+  const [dx, dy] = geo.dpad;
+  const [fx, fy] = geo.face;
+  const t = geo.touch;
+  const tickY = geo.trigBottom - thresholdLevel(threshold) * (geo.trigBottom - geo.trigTop);
+  const trigH = geo.trigBottom - geo.trigTop;
+
+  const trigger = (b: "l2" | "r2", d: string, cx: number) => (
+    <g data-k={`b:${b}`} className="pa-btn">
+      <clipPath id={id(`trig-${b}`)}>
+        <path d={d} />
+      </clipPath>
+      <g clipPath={`url(#${id(`trig-${b}`)})`}>
+        <rect data-k={`f:${b}`} className="pa-level" fill={`url(#${id("level")})`} x={0} y={geo.trigTop} width={VIEW.w} height={trigH} />
+        <line className="pa-tick" x1={0} x2={VIEW.w} y1={tickY} y2={tickY} />
+      </g>
+      <path className="pa-lit pa-ring" d={d} />
+      <Text x={cx} y={geo.trigTop + trigH * 0.5} className="pa-label pa-key">
         {label(b)}
-      </text>
+      </Text>
     </g>
   );
 
-  const small = (b: PadButton, x: number, y: number, text: string) => (
-    <g key={b} className="pd-btn" data-on={on(b)}>
-      <circle cx={x} cy={y} r={8} />
-      <text x={x} y={y + 3.5} className="pd-text">
-        {text}
-      </text>
+  const bumper = (b: "l1" | "r1", bp: Bumper) => (
+    <g data-k={`b:${b}`} className="pa-btn" transform={turn(bp)}>
+      <rect className="pa-lit" {...bumperRect(bp)} />
+      <Text x={bp.cx} y={bp.cy + 0.5} className="pa-label pa-key">
+        {label(b)}
+      </Text>
     </g>
   );
 
-  const stick = (b: PadButton, cx: number, cy: number, p: { x: number; y: number }) => (
-    <g key={b} className="pd-btn" data-on={on(b)}>
-      <circle cx={cx} cy={cy} r={22} />
-      <circle cx={cx + p.x * 11} cy={cy - p.y * 11} r={9} className="pd-cap" />
-      <text x={cx} y={cy + 36} className="pd-label">
+  const arm = (d: Direction, x: number, y: number, glyph: string) => (
+    <g key={d} data-k={`d:${d}`} className="pa-btn">
+      <rect className="pa-lit" x={x} y={y} width={DPAD_ARM} height={DPAD_ARM} rx={4} />
+      <path className="pa-glyph" d={glyph} />
+    </g>
+  );
+
+  const face = (b: PadButton, x: number, y: number) => (
+    <g key={b} data-k={`b:${b}`} className="pa-btn">
+      <circle className="pa-lit" cx={x} cy={y} r={FACE_R} />
+      <Text x={x} y={y + 0.5} className="pa-label pa-face">
         {label(b)}
-      </text>
+      </Text>
+    </g>
+  );
+
+  const small = (b: PadButton, [x, y]: Pt) => (
+    <g key={b} data-k={`b:${b}`} className="pa-btn">
+      <circle className="pa-lit" cx={x} cy={y} r={8} />
+      <Text x={x} y={y + 0.5} className="pa-label pa-sign">
+        {label(b)}
+      </Text>
+    </g>
+  );
+
+  const stick = (b: "l3" | "r3", [x, y]: Pt) => (
+    <g key={b} data-k={`b:${b}`} className="pa-btn">
+      <g data-k={`c:${b}`} className="pa-cap" transform={`translate(${x} ${y})`}>
+        <circle className="pa-cap-base" r={STICK_CAP} />
+        <circle className="pa-cap-dish" r={STICK_CAP - 5.5} />
+        <circle className="pa-lit pa-cap-click" r={STICK_CAP + 2.5} />
+        <circle className="pa-lit pa-cap-fill" r={STICK_CAP} />
+        <Text x={0} y={0.5} className="pa-label pa-cap-label">
+          {label(b)}
+        </Text>
+      </g>
     </g>
   );
 
   return (
-    <svg className="pad" data-idle={!v.active} viewBox="0 0 360 226" role="img" aria-label="Controller buttons">
-      <path d={BODY} className="pd-body" />
-      {shoulder("l2", 62, 4)}
-      {shoulder("l1", 62, 21)}
-      {shoulder("r2", 234, 4)}
-      {shoulder("r1", 234, 21)}
+    <svg className="pa-over" viewBox={VB} aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id={id("level")} x1="0" y1="1" x2="0" y2="0">
+          <stop offset="0" stopColor="#2ee6d6" stopOpacity="0.55" />
+          <stop offset="1" stopColor="#2ee6d6" stopOpacity="0.85" />
+        </linearGradient>
+        <clipPath id={id("touch")}>
+          <rect x={t.x} y={t.y} width={t.w} height={t.h} rx={t.r} />
+        </clipPath>
+      </defs>
+      <g className="pa-main">
+        {trigger("l2", geo.zl, 106)}
+        {trigger("r2", geo.zr, VIEW.w - 106)}
+        {bumper("l1", geo.l1)}
+        {bumper("r1", geo.r1)}
 
-      <g className="pd-dpad">
-        {(Object.keys(DPAD) as Direction[]).map((d) => (
-          <rect key={d} x={DPAD[d].x} y={DPAD[d].y} width={22} height={22} rx={4} className="pd-btn" data-on={dirs.includes(d)} />
-        ))}
-        <rect x={89} y={87} width={22} height={22} className="pd-fill" />
+        <g data-k="b:touchpad" className="pa-btn">
+          <rect className="pa-lit pa-pad-click" x={t.x} y={t.y} width={t.w} height={t.h} rx={t.r} />
+          <Text x={t.x + t.w / 2} y={t.y + t.h - 6.5} className="pa-label pa-capture">
+            {label("touchpad").toUpperCase()}
+          </Text>
+          <g clipPath={`url(#${id("touch")})`}>
+            <g data-k="arrow" className="pa-arrow">
+              <line data-k="arrow:line" x1={0} y1={0} x2={0} y2={0} />
+              <polygon data-k="arrow:head" points="0,0 0,0 0,0" />
+            </g>
+            <g data-k="finger:1" className="pa-finger pa-finger-2">
+              <circle r={4.5} />
+            </g>
+            <g data-k="finger:0" className="pa-finger pa-finger-1">
+              <circle className="pa-finger-halo" r={7.5} />
+              <circle r={4.2} />
+            </g>
+          </g>
+        </g>
+
+        {arm("up", dx - DPAD_ARM / 2, dy - DPAD_ARM * 1.5, `M${dx - 3.5} ${dy - 17}L${dx} ${dy - 22}L${dx + 3.5} ${dy - 17}`)}
+        {arm("down", dx - DPAD_ARM / 2, dy + DPAD_ARM / 2, `M${dx - 3.5} ${dy + 17}L${dx} ${dy + 22}L${dx + 3.5} ${dy + 17}`)}
+        {arm("left", dx - DPAD_ARM * 1.5, dy - DPAD_ARM / 2, `M${dx - 17} ${dy - 3.5}L${dx - 22} ${dy}L${dx - 17} ${dy + 3.5}`)}
+        {arm("right", dx + DPAD_ARM / 2, dy - DPAD_ARM / 2, `M${dx + 17} ${dy - 3.5}L${dx + 22} ${dy}L${dx + 17} ${dy + 3.5}`)}
+
+        {face("triangle", fx, fy - 22)}
+        {face("cross", fx, fy + 22)}
+        {face("square", fx - 22, fy)}
+        {face("circle", fx + 22, fy)}
+
+        {small("create", geo.create)}
+        {small("options", geo.options)}
+        <g data-k="b:ps" className="pa-btn">
+          <circle className="pa-lit" cx={geo.home[0]} cy={geo.home[1]} r={9} />
+          <circle className="pa-home-dot" cx={geo.home[0]} cy={geo.home[1]} r={2.6} />
+          <Text x={geo.home[0]} y={geo.home[1] + 18.5} className="pa-label pa-small">
+            {label("ps").toUpperCase()}
+          </Text>
+        </g>
+
+        {stick("l3", geo.sticks.l)}
+        {stick("r3", geo.sticks.r)}
       </g>
 
-      {face("triangle", 262, 74, "M0 -5.5L5 3.5H-5Z", 262, 56)}
-      {face("cross", 262, 122, "M-4.5 -4.5L4.5 4.5M4.5 -4.5L-4.5 4.5", 262, 147)}
-      {face("square", 238, 98, "M-4.5 -4.5H4.5V4.5H-4.5Z", 213, 101.5)}
-      {face("circle", 286, 98, "M-4.5 0A4.5 4.5 0 1 0 4.5 0A4.5 4.5 0 1 0 -4.5 0", 311, 101.5)}
-
-      <g className="pd-btn" data-on={on("touchpad")}>
-        <rect x={150} y={46} width={60} height={40} rx={7} />
-        <text x={180} y={70} className="pd-text">
-          {label("touchpad")}
-        </text>
-      </g>
-      {small("create", 136, 60, label("create"))}
-      {small("options", 224, 60, label("options"))}
-      <g className="pd-btn" data-on={on("ps")}>
-        <circle cx={180} cy={118} r={9} />
-        <text x={180} y={139} className="pd-label">
-          {label("ps")}
-        </text>
-      </g>
-
-      {stick("l3", 140, 172, l)}
-      {stick("r3", 220, 172, r)}
+      {caption && (
+        <g className="pa-caption">
+          <rect x={VIEW.w / 2 - 70} y={VIEW.h / 2 - 22} width={140} height={32} rx={16} />
+          <Text x={VIEW.w / 2} y={VIEW.h / 2 - 5.5} className="pa-caption-text">
+            {caption}
+          </Text>
+        </g>
+      )}
     </svg>
+  );
+});
+
+// --- painting a frame ------------------------------------------------------------------------------------------------------------
+
+type Painter = (state: PadFrameState) => void;
+
+/** Finds the live elements once and returns a function that writes a frame into them, touching only what changed since the last one. */
+function painter(root: HTMLElement, geo: Geo, ds4: boolean): Painter {
+  const els = new Map<string, SVGElement>();
+  for (const el of root.querySelectorAll<SVGElement>("[data-k]")) els.set(el.dataset.k!, el);
+  const last = new Map<string, string>();
+  const put = (key: string, value: string, apply: (el: SVGElement, v: string) => void) => {
+    const el = els.get(key);
+    if (!el || last.get(key) === value) return;
+    last.set(key, value);
+    apply(el, value);
+  };
+  const flag = (key: string, on: boolean) => put(key, on ? "1" : "0", (el, v) => el.setAttribute("data-on", v));
+  const move = (key: string, x: number, y: number) =>
+    put(key, `${x.toFixed(2)} ${y.toFixed(2)}`, (el) => el.setAttribute("transform", `translate(${x.toFixed(2)} ${y.toFixed(2)})`));
+  const cap = (b: "l3" | "r3", at: Pt, s: { x: number; y: number }) => {
+    const [ox, oy] = capOffset(s);
+    put(`c:${b}`, `${ox.toFixed(2)} ${oy.toFixed(2)}`, (el) => ((el as SVGGElement).style.transform = `translate(${(at[0] + ox).toFixed(2)}px, ${(at[1] + oy).toFixed(2)}px)`));
+  };
+  const trigH = geo.trigBottom - geo.trigTop;
+  const level = (b: "l2" | "r2", v: number) =>
+    put(`f:${b}`, v.toFixed(3), (el) => ((el as SVGElement).style.transform = `translateY(${((1 - v) * trigH).toFixed(2)}px)`));
+
+  return (st) => {
+    for (const b of Object.keys(st.down) as PadButton[]) flag(`b:${b}`, st.down[b]);
+    for (const d of Object.keys(st.dpad) as Direction[]) flag(`d:${d}`, st.dpad[d]);
+    level("l2", st.l2);
+    level("r2", st.r2);
+    cap("l3", geo.sticks.l, st.ls);
+    cap("r3", geo.sticks.r, st.rs);
+    const spots = [touchSpot(st.fingers[0], ds4, geo.touch), touchSpot(st.fingers[1], ds4, geo.touch)];
+    for (let i = 0; i < 2; i++) {
+      const s = spots[i];
+      flag(`finger:${i}`, s !== null);
+      if (s) move(`finger:${i}`, s[0], s[1]);
+    }
+    const arrow = spots[0] ? touchArrow(st.joy, ARROW_MAX) : null;
+    flag("arrow", arrow !== null);
+    if (arrow && spots[0]) {
+      move("arrow", spots[0][0], spots[0][1]);
+      put("arrow:line", `${arrow.x.toFixed(2)} ${arrow.y.toFixed(2)}`, (el) => {
+        el.setAttribute("x2", arrow.x.toFixed(2));
+        el.setAttribute("y2", arrow.y.toFixed(2));
+      });
+      put("arrow:head", arrow.head, (el, v) => el.setAttribute("points", v));
+    }
+  };
+}
+
+/**
+ * The pad as a drawing: a smooth silhouette of the connected controller family (DualSense, Edge, SCUF Omega, DualShock 4), with the
+ * name the Switch gives each button on it (it follows the layout setting). Held buttons glow, the d-pad lights from the hat value,
+ * the caps follow the sticks and ring when clicked, ZL and ZR fill with the analogue value up to an amber press point, and the
+ * touchpad shows the fingers and, in joystick mode, an arrow for what it adds to the stick.
+ *
+ * It scales to the width of its container (`viewBox` 400 x 280, aspect ratio 400:280) and renders in React only when the
+ * controller, the layout or the press point change: the live data never goes through React. `useLive` moves the DOM once per
+ * animation frame, whatever the pad's rate, and only the attributes that changed. The body and the control bases are a second,
+ * still layer, so a frame never repaints their blurs and gradients.
+ */
+export function PadDiagram() {
+  const info = useStore((s) => s.bridge?.controller ?? null);
+  const layout = useStore((s) => s.settings?.mapping.layout ?? "positional");
+  const threshold = useStore((s) => s.settings?.mapping.trigger_threshold ?? 30);
+  const active = useLive((s) => s.live !== null);
+
+  const family = padFamily(info);
+  const geo = geoOf(family);
+  const shape = artShape(family);
+  const root = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    const paint = painter(el, geo, isDs4(family));
+    let frame = 0;
+    const run = () => {
+      frame = 0;
+      paint(useLive.getState().live ? padFrameState(useLive.getState().live, threshold) : blankState());
+    };
+    run();
+    // the pad may report at 250 Hz: the DOM is written at most once per display frame, from the newest frame
+    const off = useLive.subscribe(() => {
+      if (!frame) frame = requestAnimationFrame(run);
+    });
+    return () => {
+      off();
+      if (frame) cancelAnimationFrame(frame);
+    };
+  }, [geo, family, shape, layout, threshold]);
+
+  const caption = active ? null : info ? "Waiting for the pad" : "No controller";
+
+  return (
+    <div ref={root} className="padart" data-idle={!active} data-family={family} role="img" aria-label={`Controller${info ? `: ${info.name}` : ""}, live buttons and sticks`}>
+      <Under family={family} geo={geo} shape={shape} />
+      <Over geo={geo} shape={shape} layout={layout} threshold={threshold} caption={caption} />
+    </div>
   );
 }
