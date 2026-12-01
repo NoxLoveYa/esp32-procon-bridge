@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-01
+
 ### Fixed
 
 - Rust firmware (`firmware/`, V2): a CONFIG `0x04` or `0xFF` (or a debug command `0x73`, `0x75`, `0x77`)
@@ -177,4 +179,6 @@ Switch 2.**
 - Rumble is best effort and not implemented over Bluetooth-connected controllers.
 - The ESP32 cannot wake a sleeping console.
 
+[Unreleased]: https://github.com/NoxLoveYa/esp32-procon-bridge/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/NoxLoveYa/esp32-procon-bridge/releases/tag/v0.4.0
 [0.2.0]: https://github.com/NoxLoveYa/esp32-procon-bridge/releases/tag/v0.2.0
