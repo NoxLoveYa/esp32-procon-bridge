@@ -22,8 +22,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -39,8 +39,8 @@ jobs:
     name: lint (ruff, errors only)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install ruff
@@ -48,13 +48,28 @@ jobs:
       # Syntax errors and pyflakes (unused or undefined names) only: no style rules, no reformatting.
       - name: Check pc/
         run: ruff check pc --select E9,F
+      # The golden generators in app/tools/golden import pc/, so they get the same check.
+      - name: Check app/tools/golden
+        run: ruff check app/tools/golden --select E9,F
+
+  docs-links:
+    name: markdown links
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # Relative links and #anchors in every .md file of the repository must resolve.
+      - name: Check links
+        run: python -I tools/check_md_links.py
 
   firmware-tests:
     name: firmware host tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install PlatformIO
@@ -67,12 +82,12 @@ jobs:
     name: firmware build (esp32dev)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Cache PlatformIO
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.platformio
           key: pio-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}
@@ -84,11 +99,156 @@ jobs:
         working-directory: firmware
         run: pio run -e esp32dev
       - name: Upload firmware images
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: esp32dev-firmware
           path: |
             firmware/.pio/build/esp32dev/firmware.bin
             firmware/.pio/build/esp32dev/bootloader.bin
             firmware/.pio/build/esp32dev/partitions.bin
+          if-no-files-found: error
+
+  # --- desktop app (app/), see docs/APP-DESIGN.md section 2.4 and docs/RELEASE.md -----------------------------------
+
+  app-version:
+    name: app version in sync
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      # package.json, package-lock.json, tauri.conf.json, Cargo.toml and Cargo.lock must hold the same version.
+      - name: Check version
+        working-directory: app
+        run: node scripts/version.mjs check
+
+  app-rust:
+    name: app rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+      # hidapi's Linux backend (linux-static-hidraw) needs libudev headers.
+      - name: Install system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config
+      - name: Format
+        run: cargo fmt --all --check
+      # Only the three pure crates: src-tauri needs the built front-end and Windows (job app-windows).
+      # --locked: a Cargo.lock that is out of date fails the build.
+      - name: Clippy
+        run: cargo clippy --locked -p procon-protocol -p bridge-core -p firmware-flash --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked -p procon-protocol -p bridge-core -p firmware-flash
+      # The 1200 s clock-drift runs of the IMU test (debug builds run a shortened version) and the
+      # no-allocation test of the hot path, which only proves anything with optimisations on.
+      - name: Test (release only)
+        run: |
+          cargo test --locked -p bridge-core --release --lib imu_drift
+          cargo test --locked -p bridge-core --release --test no_alloc
+
+  golden-drift:
+    name: golden vectors match pc/
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # Each generator imports the real pc/ modules and compares its output with the committed JSON.
+      # A change in pc/ without regenerated goldens fails here; a Rust change that disagrees fails app-rust.
+      - name: protocol
+        run: python -I app/tools/golden/gen_protocol.py --check
+      - name: convert, imu, rumble
+        run: python -I app/tools/golden/gen_convert.py --check
+      - name: stats
+        run: python -I app/tools/golden/gen_stats.py --check
+
+  app-frontend:
+    name: app front-end
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
+
+  app-windows:
+    name: app build (windows)
+    runs-on: windows-latest
+    needs: [firmware-build]
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: esp32dev-firmware
+          path: firmware-artifact
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+      # build.rs embeds the images only when all four files are in src-tauri/firmware.
+      - name: Stage firmware
+        shell: pwsh
+        run: ./scripts/stage-firmware.ps1 -From ../firmware-artifact
+      - name: Install
+        run: npm ci
+      # src-tauri needs dist/ (frontendDist), also for clippy and the tests.
+      - name: Build front-end
+        run: npm run build
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked --workspace
+      # Warning, not failure: shared runners are noisy (design section 12.1).
+      - name: Timing smoke (headless, no hardware)
+        continue-on-error: true
+        run: cargo run --locked -p bridge-core --release --example headless -- --fake-pad --no-serial --seconds 5
+      - name: Build app and installer
+        run: npm run tauri build
+      - name: Portable zip
+        run: npm run portable
+      - name: Upload installer and portable zip
+        uses: actions/upload-artifact@v7
+        with:
+          name: procon-bridge-windows
+          path: |
+            app/target/release/bundle/nsis/*.exe
+            app/target/release/bundle/portable/*.zip
           if-no-files-found: error

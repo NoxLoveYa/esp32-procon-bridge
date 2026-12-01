@@ -1,0 +1,137 @@
+name: Release
+
+# A tag `vX.Y.Z` builds the firmware and the Windows app and attaches them to a DRAFT GitHub release.
+# Nothing is published by this workflow: open the draft, read it, edit the notes, then publish by hand.
+# How to cut a release: docs/RELEASE.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  firmware:
+    name: firmware build (esp32dev)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install PlatformIO
+        run: python -m pip install platformio
+      - name: Build firmware
+        working-directory: firmware
+        run: pio run -e esp32dev
+      - name: Upload firmware images
+        uses: actions/upload-artifact@v7
+        with:
+          name: esp32dev-firmware
+          path: |
+            firmware/.pio/build/esp32dev/firmware.bin
+            firmware/.pio/build/esp32dev/bootloader.bin
+            firmware/.pio/build/esp32dev/partitions.bin
+          if-no-files-found: error
+
+  windows:
+    name: app build (windows)
+    runs-on: windows-latest
+    needs: [firmware]
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      # The tag must say the version the files say, or the installer would be named differently from its release.
+      - name: Check version against the tag
+        run: node scripts/version.mjs check --tag "$env:GITHUB_REF_NAME"
+      - uses: actions/download-artifact@v8
+        with:
+          name: esp32dev-firmware
+          path: firmware-artifact
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+      - name: Stage firmware
+        shell: pwsh
+        run: ./scripts/stage-firmware.ps1 -From ../firmware-artifact
+      - name: Install
+        run: npm ci
+      - name: Build app and installer
+        run: npm run tauri build
+      - name: Portable zip
+        run: npm run portable
+      # Release file names have no spaces (GitHub would turn them into dots) and carry the version.
+      - name: Collect release files
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          $out = New-Item -ItemType Directory -Force -Path ../release-files
+          $installer = Get-ChildItem target/release/bundle/nsis/*-setup.exe
+          if ($installer.Count -ne 1) { throw "expected one NSIS installer, found $($installer.Count)" }
+          Copy-Item $installer.FullName "$out/Procon-Bridge_${version}_x64-setup.exe"
+          Copy-Item "target/release/bundle/portable/Procon-Bridge-$version-portable.zip" $out
+          # The firmware images the app embeds, for "Flash from file" or esptool, with their manifest.
+          $fw = New-Item -ItemType Directory -Force -Path "$out/firmware-staging"
+          Copy-Item src-tauri/firmware/bootloader.bin, src-tauri/firmware/partitions.bin, src-tauri/firmware/firmware.bin, src-tauri/firmware/manifest.json $fw
+          Compress-Archive -Path "$fw/*" -DestinationPath "$out/Procon-Bridge-firmware-$version.zip"
+          Remove-Item -Recurse -Force $fw
+          Get-ChildItem $out | Format-Table Name, Length
+      - name: Upload release files
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: release-files/*
+          if-no-files-found: error
+
+  draft-release:
+    name: draft GitHub release
+    runs-on: ubuntu-latest
+    needs: [windows]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-files
+          path: release-files
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd release-files
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          flags=()
+          # A tag with a hyphen (v0.4.0-rc.1) is a pre-release.
+          if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+          cat > ../notes.md <<'EOF'
+          Draft: edit these notes from CHANGELOG.md before publishing.
+
+          **Windows.** Run `Procon-Bridge_<version>_x64-setup.exe` (per user, no administrator rights), or unzip the
+          portable zip. The files are not code signed: Windows SmartScreen shows "Windows protected your PC" and,
+          on the installer, "Unknown publisher". Click **More info**, then **Run anyway**. Compare the file with
+          `SHA256SUMS.txt` if you want to check the download.
+
+          The app needs the WebView2 runtime (part of Windows 11 and of current Windows 10).
+
+          **Firmware.** The app carries the ESP32 firmware of this release and flashes it from its Firmware
+          section. `Procon-Bridge-firmware-<version>.zip` holds the same images (`bootloader.bin`, `partitions.bin`,
+          `firmware.bin`, `manifest.json`) for "Flash from file".
+
+          Experimental: the chain has not been verified on a real Switch 2 yet. See README.md and docs/LATENCY.md.
+          EOF
+          gh release create "$TAG" --draft --verify-tag --title "$TAG" --notes-file ../notes.md "${flags[@]}" ./*
