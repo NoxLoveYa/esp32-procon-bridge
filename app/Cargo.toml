@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "src-tauri"]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2021"
+license = "GPL-3.0-only"        # WP9 checks against LICENSE wording
+rust-version = "1.95"           # espflash 4.7 MSRV
+
+[workspace.dependencies]
+procon-protocol = { path = "crates/procon-protocol" }
+bridge-core = { path = "crates/bridge-core" }
+firmware-flash = { path = "crates/firmware-flash" }
+windows = "0.62"
+hidapi = "2.6.7"
+serialport = "4.10.1"
+espflash = { version = "=4.7.0", default-features = false, features = ["serialport"] }
+rtrb = "0.4.1"
+triple_buffer = "9.0.1"
+crossbeam-channel = "0.5.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1.44"
+# Declared here so later packages never edit this table (design section 3).
+tracing-subscriber = { version = "0.3.23", features = ["tracing-log"] }
+tracing-appender = "0.2.5"
+sha2 = "0.11"
+proptest = "1.12"
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-build = "2"
+tauri-plugin-autostart = "2.7.0"
+tauri-plugin-single-instance = "2.5"
+
+[profile.release]
+panic = "unwind"                # threads run under catch_unwind; never "abort"
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+
+[profile.dev]
+opt-level = 2                   # dev builds keep realistic timing

@@ -1,0 +1,37 @@
+[package]
+name = "procon-bridge"
+description = "Procon Bridge: streams a PlayStation-style controller to an ESP32 that pairs with a Nintendo Switch 2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "procon-bridge"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { workspace = true }
+
+[dependencies]
+bridge-core = { workspace = true }
+firmware-flash = { workspace = true }
+procon-protocol = { workspace = true }
+# `image-png`: the tray state icons are PNG files embedded in the exe.
+tauri = { workspace = true, features = ["image-png"] }
+tauri-plugin-autostart = { workspace = true }
+# Release builds only (Better Cam pattern: `tauri dev` must work while an installed copy runs).
+tauri-plugin-single-instance = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+tracing-appender = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }

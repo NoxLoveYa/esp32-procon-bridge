@@ -1,0 +1,51 @@
+[package]
+name = "bridge-core"
+description = "Procon Bridge core: HID parsing, Switch conversion, IMU clock and window, rumble decode, latency statistics, settings, and the input/link/supervisor threads. No Tauri types."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# Fakes for tests (virtual clock, report builders, fake HID and serial). Better Cam's `test-support` pattern.
+test-support = []
+# hidapi's native Windows backend instead of the vendored C one, for an A/B (design section 3).
+hid-native = ["hidapi/windows-native"]
+
+[dependencies]
+procon-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["float_roundtrip"] }  # settings.json floats must round-trip
+thiserror = { workspace = true }
+tracing = { workspace = true }
+hidapi = { workspace = true }
+serialport = { workspace = true }
+rtrb = { workspace = true }
+triple_buffer = { workspace = true }
+crossbeam-channel = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",            # CreateFileW / CreateEventW take SECURITY_ATTRIBUTES (WP4)
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_Devices_Communication",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_System_Threading",
+    "Win32_Media",
+    "Win32_UI_Shell",
+    "Win32_System_Com",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# Named pipes: the overlapped link code is tested on a pipe, never on a COM port.
+windows = { workspace = true, features = ["Win32_System_Pipes"] }
+
+[dev-dependencies]
+# The crate's own tests use the fakes; the integration tests in tests/ need the feature too.
+bridge-core = { path = ".", features = ["test-support"] }
+proptest = { workspace = true }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+sha2 = { workspace = true }

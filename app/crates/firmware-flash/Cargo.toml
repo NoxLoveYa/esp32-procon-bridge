@@ -1,0 +1,16 @@
+﻿[package]
+name = "firmware-flash"
+description = "Flashes the bridge firmware to an ESP32 over its USB-serial chip with espflash as a library."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+espflash = { workspace = true }
+serialport = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }

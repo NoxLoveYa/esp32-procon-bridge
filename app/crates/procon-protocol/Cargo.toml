@@ -1,0 +1,15 @@
+[package]
+name = "procon-protocol"
+description = "Serial framing for the PC <-> ESP32 link (docs/PROTOCOL.md): frames, CRC-8, decoder, CONFIG key table. No I/O."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
