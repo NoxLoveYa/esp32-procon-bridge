@@ -55,8 +55,12 @@ Check the serial link is alive: `python pc/bridge.py --port COM5 --set reset --s
 ## 2. Baseline with the defaults, 60 s, while playing
 
 ```powershell
-python pc/bridge.py --port COM5 --set gap=8 --set mode=1 --set gyro=2 --set sniff=1 --latency --latency-seconds 60
+python pc/bridge.py --port COM5 --set reset --set gap=8 --set mode=1 --set gyro=2 --set sniff=1 --latency --latency-seconds 60
 ```
+
+(That is the sniff-allowed baseline the firmware used before: gap 8, link in sniff. The firmware's
+defaults are now gap 6 and `sniff=0`, section 4; on a Switch 2 the sniff-allowed link carried about 65
+reports a second with 2 refused a second, the active one 125 with none.)
 
 Play something that uses the sticks and buttons hard for the whole minute. Write down the summary
 lines (pad reports/s, pc processing, serial RTT, esp32 refused total, wait and enqueue averages,
@@ -97,7 +101,10 @@ the esp line must read 0.0 ms (active mode). If STATS still shows a nonzero snif
 `--set sniff=0`, tap EN on the ESP32 to reboot it. It keeps its settings and reconnects to the
 Switch, and the bridge resyncs by itself. Compare `est`, the esp wait and enqueue averages and
 refused counts with the same gap at `sniff=1`. Keep `sniff=0` only if it is better and stays
-stable for 2 minutes; some Switches drop more often in active mode.
+stable for 2 minutes; some Switches drop more often in active mode. (The Switch 2 does not: with
+`sniff=0` it ran 5 minutes at gap 6 with 125 reports a second and 0 refused. The firmware lets the
+link come up in sniff, which the Switch 2 insists on, and makes it active once streaming starts, so
+the first second after a connection still shows `sniff 15.0 ms`.)
 
 ## 5. Gyro scaling check
 
@@ -177,6 +184,51 @@ Camera check (optional): frames per press (20 presses) and average:
 | Scuf via bridge | | |
 | Native controller | | |
 | Difference | | |
+
+## App vs Python (measured, dev PC, 2026-12-01)
+
+The Procon Bridge app ([`../app/`](../app/README.md)) against `pc/bridge.py` on the same PC, the same Scuf Omega
+(PS5 mode, 250 Hz) and the same ESP32 on a Switch 2 that was in a game (firmware 0.2.0 defaults: gap 6, mode 1,
+gyro 2, `sniff=0`). Every run is 30 s, one program at a time, back to back in one session (Python, headless
+default, headless `--priority tc`, repeated), `headless` being the app's bridge core with the same per-second
+lines. Values are the summary line of each run; the first second of a run (the rate is still settling) is in the
+averages. Python `--latency-seconds 30` ended in an access violation (exit code `0xC0000005`) after the last
+per-second line, before the summary, in 3 of its 6 runs here; the rows marked `*` are the average of the 29
+per-second lines from the second second on, so they have no p99.
+
+| Run | pc avg ms | pc p99 ms | pc max ms | rtt avg ms | rtt p99 ms | esp rep/s | refused | esp wait ms | enqueue ms | est ms |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Python 1 | 0.058 | 0.127 | 0.309 | 1.17 | 1.29 | 123 | 0 | 0.38 | 2.06 | 3.08 |
+| Python 2 (`-X faulthandler`) | 0.058 | 0.126 | 0.322 | 1.17 | 1.31 | 123 | 0 | 0.34 | 2.06 | 3.04 |
+| Python 3 `*` | 0.058 | | 0.411 | 1.18 | | 125 | 0 | 0.33 | 2.07 | 3.04 |
+| Python 4 `*` | 0.059 | | 0.518 | 1.17 | | 125 | 0 | 0.35 | 2.07 | 3.07 |
+| Python 5 `*` | 0.058 | | 0.329 | 1.18 | | 125 | 0 | 0.32 | 2.07 | 3.04 |
+| headless, default (MMCSS) 1 | 0.018 | 0.039 | 0.200 | 1.16 | 1.32 | 125 | 0 | 0.12 | 2.08 | 2.79 |
+| headless, default (MMCSS) 2 | 0.018 | 0.039 | 0.147 | 1.17 | 1.31 | 124 | 0 | 0.12 | 2.07 | 2.79 |
+| headless, default (MMCSS) 3 | 0.017 | 0.038 | 0.206 | 1.16 | 1.27 | 125 | 0 | 0.12 | 2.07 | 2.78 |
+| headless, `--priority tc` 1 | 0.018 | 0.041 | 0.241 | 1.15 | 1.25 | 124 | 0 | 0.14 | 2.07 | 2.81 |
+| headless, `--priority tc` 2 | 0.018 | 0.040 | 0.225 | 1.16 | 1.28 | 125 | 0 | 0.11 | 2.07 | 2.78 |
+| release app, window shown, 125 s | 0.016 | 0.038 | 0.181 | 1.16 | 1.30 | 121 (1) | 0 | 0.15 | 2.04 | 2.78 |
+
+(1) The 125 s of the app include a Switch link drop and its automatic reconnection (see the record in
+[RELEASE.md](RELEASE.md)); the steady seconds are at 125.
+
+Reading:
+
+- **PC time:** the app is 3.2 times lower than Python on average (0.018 against 0.058 ms), p99 0.039 against
+  0.127 ms, and its worst single report is 0.15 to 0.24 ms against 0.31 to 0.52 ms. The design target (avg
+  0.03, p99 0.06, max 0.20 ms) is met for the average and the p99; the max is at the limit (0.147, 0.200, 0.206
+  with the default priority; one extreme sample per run).
+- **RTT:** 1.15 to 1.17 ms for the app, 1.17 to 1.18 ms for Python: the same, within the 0.05 ms the design allows.
+- **ESP32 side:** the same 125 reports a second, 0 refused, sniff 0.0 ms in every run. The ESP32's input wait
+  (INPUT arrival to send call) is 0.12 ms with the app against 0.33 to 0.38 ms with Python, so the app's
+  frames land at a better phase of the gap. `est` is 2.78 to 2.79 ms for the app against 3.04 to 3.08 ms for
+  Python: the whole gain is the PC time and the wait; Bluetooth enqueue (about 2.07 ms) is firmware and link.
+- **Priority:** MMCSS (`mmcss-games-high`) and `TIME_CRITICAL` give the same PC time (0.018 ms), the same
+  RTT and the same `est` within 0.03 ms; TIME_CRITICAL's max and p99 were a little higher (0.225 to 0.241 ms and
+  0.040 to 0.041 ms against 0.147 to 0.206 and 0.038 to 0.039), a difference of the size of the run-to-run
+  spread. No clear winner, so `sys::DEFAULT_PRIORITY` stays on MMCSS. Not tried: a CPU-loaded PC (the design's
+  WP10 asks for it with a game benchmark; this session had the idle PC and the Switch in a game, not the PC).
 
 ## If something goes wrong
 

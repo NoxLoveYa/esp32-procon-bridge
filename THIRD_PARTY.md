@@ -40,6 +40,46 @@ Not vendored. Installed at build or run time.
 
 All of these are compatible with using them from a GPL-3.0 project.
 
+### Desktop app (`app/`)
+
+Not vendored: Cargo and npm fetch them at build time, and the exact versions are pinned in `app/Cargo.lock` and
+`app/package-lock.json`. Licenses are the ones the crates and packages declare in their metadata (read on
+2026-12-01). The app's own license is GPL-3.0-only.
+
+Rust, direct dependencies (the lock file holds 490 third-party crates in total):
+
+| Dependency | License | Used by |
+|---|---|---|
+| [tauri](https://github.com/tauri-apps/tauri) 2, `tauri-build`, `tauri-plugin-autostart`, `tauri-plugin-single-instance` | Apache-2.0 OR MIT | Application shell, tray, autostart, single instance |
+| [hidapi](https://crates.io/crates/hidapi) 2.6.7 (builds the bundled C library [libusb/hidapi](https://github.com/libusb/hidapi), BSD-3-Clause, GPL-3.0 or the HIDAPI license) | MIT | `bridge-core`: HID access |
+| [serialport](https://crates.io/crates/serialport) 4.10.1 | MPL-2.0 | `bridge-core`, `firmware-flash`: port enumeration, Linux link, espflash's port type |
+| [espflash](https://github.com/esp-rs/espflash) 4.7.0 (as a library) | MIT OR Apache-2.0 | `firmware-flash`: flashing the ESP32 |
+| [windows](https://github.com/microsoft/windows-rs) 0.62 | MIT OR Apache-2.0 | Overlapped COM port, timers, priorities, hot-plug, file dialog |
+| [rtrb](https://crates.io/crates/rtrb), [crossbeam-channel](https://crates.io/crates/crossbeam-channel) | MIT OR Apache-2.0 | Wait-free rings, command channel |
+| [triple_buffer](https://crates.io/crates/triple_buffer) 9 | MPL-2.0 | Latest controller state to the supervisor |
+| serde, serde_json, thiserror, sha2 | MIT OR Apache-2.0 | Types, settings file, errors, image checksums |
+| tracing, tracing-subscriber, tracing-appender | MIT | Logging |
+| proptest (tests only) | MIT OR Apache-2.0 | Decoder robustness tests |
+
+npm, direct dependencies:
+
+| Dependency | License | Used by |
+|---|---|---|
+| [react](https://react.dev/), react-dom 19 | MIT | Front-end |
+| [zustand](https://github.com/pmndrs/zustand) 5 | MIT | Front-end state |
+| [@tauri-apps/api](https://github.com/tauri-apps/tauri) 2 | Apache-2.0 OR MIT | Front-end to shell calls |
+| @tauri-apps/cli 2 (build) | Apache-2.0 OR MIT | `tauri build`, `tauri dev` |
+| [vite](https://vite.dev/) 7, @vitejs/plugin-react, [esbuild](https://esbuild.github.io/) (tests), @types/* | MIT | Build and tests |
+| [typescript](https://www.typescriptlang.org/) 5 | Apache-2.0 | Type check |
+
+The transitive Rust crates are MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0 or dual licenses of those; seven
+are MPL-2.0, a file-level copyleft that allows use from a GPL-3.0 program. A crate offering "MIT OR
+Apache-2.0 OR LGPL-2.1-or-later" or "MIT OR GPL-3.0-only" is used under its permissive option. At run time the app
+uses Microsoft's WebView2 runtime (not bundled; the installer downloads it when missing). The installer is made
+with [NSIS](https://nsis.sourceforge.io/) (zlib/libpng-style license), which Tauri downloads at build time. All of
+this is compatible with using it from a GPL-3.0 project; the build can be audited with `cargo metadata` and
+`npm ls --all`.
+
 ## Trademarks
 
 Nintendo, Nintendo Switch, Switch 2 and Pro Controller are trademarks of Nintendo. PlayStation,

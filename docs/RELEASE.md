@@ -1,0 +1,187 @@
+# Releasing the Procon Bridge app
+
+How a release of the desktop app ([`app/`](../app/README.md)) is built and published, what it holds, and what
+is still unrecorded. Back to the [project README](../README.md). The design behind it is
+[APP-DESIGN.md](APP-DESIGN.md) section 2.4 and work package WP9.
+
+> Status: no release of the app has been cut yet. The first one is `v0.3.0`. The record at the end of this file
+> holds only what a build and a run showed (one local hardware run so far); nothing in it is filled in from memory.
+
+## What a release holds
+
+A tag `vX.Y.Z` starts [`.github/workflows/release.yml`](../.github/workflows/release.yml). It builds the firmware
+on Ubuntu, then the app on `windows-latest`, and creates a **draft** GitHub release with these files. Nothing is
+published until you do it by hand.
+
+| File | What it is |
+|---|---|
+| `Procon-Bridge_<version>_x64-setup.exe` | NSIS installer, per user (`installMode: currentUser`), no administrator rights |
+| `Procon-Bridge-<version>-portable.zip` | `procon-bridge.exe`, `LICENSE`, `README.txt` (made by `app/scripts/portable.ps1`) |
+| `Procon-Bridge-firmware-<version>.zip` | `bootloader.bin`, `partitions.bin`, `firmware.bin`, `manifest.json`: the images embedded in the exe, for "Flash from file" |
+| `SHA256SUMS.txt` | SHA-256 of the three files above |
+
+The exe carries the firmware it was built with (`app/src-tauri/build.rs` embeds the staged images), so the
+installer and the portable zip need nothing else. The firmware in a release is the firmware of the tagged commit,
+built by the same workflow.
+
+## Cut a release
+
+1. **Pick the version** and write it everywhere. It lives in `app/package.json`, `app/package-lock.json`,
+   `app/src-tauri/tauri.conf.json`, `app/Cargo.toml` (`[workspace.package]`) and the workspace crates' entries in
+   `app/Cargo.lock`. One script keeps them equal:
+
+   ```powershell
+   cd app
+   node scripts/version.mjs set 0.4.0
+   node scripts/version.mjs check
+   ```
+
+   The CI job `app-version` runs `check` on every push and pull request.
+2. **Changelog.** Move the finished entries of `## [Unreleased]` in [CHANGELOG.md](../CHANGELOG.md) under a new
+   `## [0.4.0] - <date>` heading and add its link reference at the bottom.
+3. **Green CI.** Open a pull request or push to `main` and wait for every job of
+   [`ci.yml`](../.github/workflows/ci.yml): `app-windows` builds the same installer and portable zip a release
+   does and uploads them as the artifact `procon-bridge-windows`.
+4. **Build and try it on the dev PC** (optional but recommended, see "Local release build" below). Run the
+   installer, check the tray icon, the pairing and the checklist of
+   [APP-DESIGN.md](APP-DESIGN.md) section 12.3 that applies to what changed, and fill in the record at the end of
+   this file.
+5. **Tag and push** (a person does this; the workflow never creates a tag):
+
+   ```powershell
+   git tag v0.4.0
+   git push origin v0.4.0
+   ```
+
+   The first step of the Windows job fails when the tag and the version in the files differ
+   (`node scripts/version.mjs check --tag v0.4.0`). A tag with a hyphen (`v0.4.0-rc.1`) makes a pre-release; the
+   version in the files must then be `0.4.0-rc.1` too.
+6. **Publish.** Open the draft release, replace the placeholder notes with the changelog entry, check the files
+   and `SHA256SUMS.txt`, and publish. Delete the draft and the tag if something is wrong; a published
+   tag is not moved.
+
+## Local release build
+
+The same steps as the `app-windows` job, from `app/`:
+
+```powershell
+.\scripts\stage-firmware.ps1 -From ..\firmware\.pio\build\esp32dev    # after: cd ..\firmware; pio run -e esp32dev
+npm ci
+npm run tauri build         # target\release\procon-bridge.exe, target\release\bundle\nsis\Procon Bridge_<version>_x64-setup.exe
+npm run portable            # target\release\bundle\portable\Procon-Bridge-<version>-portable.zip
+```
+
+Without staged firmware the build still works, but the exe cannot flash the bundled firmware (Cargo prints a
+warning for release builds), so do not ship it. `npm run portable` stops with a message when the exe is missing.
+A local build is not byte-for-byte the CI build; only the CI build is released.
+
+## CI jobs
+
+| Job | Runs on | What it runs |
+|---|---|---|
+| `pc` | Ubuntu, Windows | `python -m pytest pc` |
+| `lint` | Ubuntu | `ruff check` (errors only) on `pc/` and `app/tools/golden/` |
+| `docs-links` | Ubuntu | `python -I tools/check_md_links.py`: every relative link and `#anchor` in every `.md` file resolves |
+| `firmware-tests` | Ubuntu | `pio test -e native` |
+| `firmware-build` | Ubuntu | `pio run -e esp32dev`, uploads the artifact `esp32dev-firmware` |
+| `app-version` | Ubuntu | `node scripts/version.mjs check`: one version in all five places |
+| `app-rust` | Ubuntu, Windows | `cargo fmt --all --check`, clippy with `-D warnings` and `cargo test` for `procon-protocol`, `bridge-core`, `firmware-flash` (all with `--locked`), then the release-mode `imu_drift` and `no_alloc` tests |
+| `golden-drift` | Ubuntu | the three generators of `app/tools/golden` with `--check` against `pc/` (Python 3.12) |
+| `app-frontend` | Ubuntu | `npm ci`, `typecheck`, `test`, `build` |
+| `app-windows` | Windows, needs `firmware-build` | stage the firmware artifact, `npm ci`, `npm run build`, clippy and `cargo test` for the whole workspace, the headless timing smoke (allowed to fail), `npm run tauri build`, `npm run portable`, uploads the artifact `procon-bridge-windows` |
+
+`src-tauri` is only compiled on Windows: it needs the built `dist/` and the Windows SDK. The Linux leg of
+`app-rust` therefore covers the pure crates, and is also the first run of `bridge-core`'s Linux link and the
+golden tests off Windows. If a Linux-only failure shows up, it is a platform difference (for example the libm
+behind the tilt constants and the rumble bits) to be understood, not a test to relax.
+
+## Unsigned installer
+
+The installer, the portable exe and the zip are **not code signed**. What users see:
+
+- **SmartScreen.** Windows shows "Windows protected your PC" when a user runs an unsigned file downloaded from the
+  internet. It stops warning only when the file or a signing certificate has built up reputation, which takes time
+  and many downloads. Users click **More info**, then **Run anyway**. The same applies to the unzipped portable exe.
+- **No UAC prompt.** The installer is per user and needs no administrator rights, so Windows has no "Unknown
+  publisher" elevation prompt to show. SmartScreen still names the publisher as unknown.
+- **Antivirus.** An unsigned program that raises its own priority class, opens HID and COM devices and flashes a
+  chip can be flagged or sent for cloud analysis. A false positive is possible; reporting it to the vendor usually
+  clears it. Say so in the release notes when it happens.
+- **WebView2.** The installer downloads the WebView2 bootstrapper when it is missing (Tauri's default). The
+  portable zip does not: its `README.txt` states the requirement.
+
+Signing needs a certificate: an OV certificate removes "Unknown publisher" but builds SmartScreen reputation
+slowly; an EV certificate normally gives immediate reputation at a higher price and stricter identity checks;
+Azure Trusted Signing is cheaper and has identity and region rules. Prices and availability are **to be checked**
+before deciding. Signing would happen after the build (Tauri's `signCommand` for Windows, or `signtool`); the
+installer's behaviour does not change.
+
+## Things to know
+
+- The app identifier `dev.proconbridge.app` names the settings folder (`%APPDATA%`) and the WebView2 data
+  (`%LOCALAPPDATA%`). It must not change after the first release, or users lose their settings.
+- The installer, a portable copy and a `tauri dev` run share the identifier, so they share settings, and only one
+  of them should hold the controller and the COM port at a time. Release builds allow one running instance.
+- The firmware version shown in the app is the one in the bundled `manifest.json`
+  (`FW_VERSION` of `firmware/src/main.c`); it is independent of the app version. Bump `FW_VERSION` when the
+  firmware changes.
+- Dependabot opens weekly pull requests for Cargo and npm (`/app`), pip and the Actions used here. `espflash` is
+  pinned (`=4.7.0`) on purpose and ignored by it.
+
+## Record of builds and tests
+
+No release has been built yet. For each release record: the commit, the tag, the files with size and
+SHA-256, what was run (CI run link, local build, installer on a clean user account), and what was **not** run. The
+hardware checklist of [APP-DESIGN.md](APP-DESIGN.md) section 12.3 and the latency comparison with the Python bridge
+(work package WP10) are recorded in this file and in [LATENCY.md](LATENCY.md).
+
+### Hardware run on the dev PC, 2026-12-01 (local build, not a release)
+
+What ran: `target\release\procon-bridge.exe` of app 0.3.0 built locally with `npm run tauri build -- --no-bundle`
+(no installer, no portable zip), firmware 0.2.0 (`b79ef42-dirty`, the working tree) staged into it
+(`firmware.bin` SHA-256 `5746ec78...bc288`), an ESP32-WROOM-32 (CP210x) on COM3 bonded to a Switch 2, the Scuf
+Omega receiver `1B1C:3A29` in PS5 mode. The Switch 2 was on and had been in a game. The pad was left alone for
+almost all of the run (nobody pressed a button on purpose; its sticks and IMU were at rest). Driven only through
+the WebView2 debug port and `__TAURI_INTERNALS__` (no input to the desktop).
+
+| WP10 step | Result | Evidence |
+|---|---|---|
+| Firmware build | pass | `pio run -e esp32dev` SUCCESS; staged; `npm run tauri build` finished |
+| Flash with the flash crate (`flash_cli`) | pass | a variant build (default gap 7) was written for real: 3 segments erased, written, verified at 460800 baud, `done`; the NVS range `0x9000..0xf000` was listed as kept; the boot LOG then read `procon-bridge 0.2.0 boot, reset reason 1`, `settings: gap=7 ...`, `reconnect to stored host 48:F1:EB:24:BE:F7`, and the ESP32 was streaming (state 4, player LED 1) 3 s after the reset. Flashing the build that was already on the chip skipped all three segments ("unchanged, skipped") and ended `done` |
+| Flash with the app's `flash_firmware` (bundled image) | pass | `{source:"bundled", erase_nvs:false}` resolved ok; progress events `connecting`, `writing` (to 604720 of 604720 bytes), `verifying`, `resetting`, `done` ("Firmware 0.2.0 written"); the app reopened the port by itself, the ESP32 reconnected to the Switch (states 2, 3, 4, LED 1) and `streaming 0x30: min gap 6 ms` followed; the pairing survived |
+| Headless against the ESP32 | pass | reconnect then streaming, 125 reports/s, 0 refused, sniff 0.0 ms; numbers in [LATENCY.md](LATENCY.md#app-vs-python-measured-dev-pc-2026-12-01) |
+| Python vs headless, 30 s each | pass | PC avg 0.018 ms against 0.058 ms, RTT 1.16 against 1.17 ms, est 2.79 against 3.04 to 3.08 ms (acceptance: PC avg not above Python, RTT not above Python + 0.05 ms) |
+| `--priority tc` against the MMCSS default | no difference | PC avg 0.018 ms in both, TIME_CRITICAL max/p99 slightly higher; default left on MMCSS |
+| Release exe: auto-detect, start, stream | pass | window shown, Scuf and COM3 found, `streaming` with player LED 1 at the first `get_state`, 6 s after the launch (the log: serial opened, the ESP32 answered 0.5 s later) |
+| 60 s of `get_state` / `latency` / `live` events | pass | `live` 30.0 per second, `latency` 1.0 per second, 125 accepted, 0 refused, 0 bad writes. One 60 s window had a Switch-side link drop in it (see below) |
+| Stop, Start | pass | Stop: `running false`, phase `stopped`, COM3 free (the next program opened it); Start: streaming 0.44 s later |
+| `request_status` | pass | STATUS state 4 / LED 1 answered |
+| `set_settings` gap 8, then unset; `reset_esp_config` | pass | `cfg 0x01=8` reply `applied`, STATS `gap 8 (eff 8)`; unset sent `cfg 0xFF reset`, gap back to 6; `reset_esp_config` after `gap=8, sniff=0` ended on `cfg 0xFF reset: gap=6 mode=1 gyro=2 sniff=0`, the stored `esp` map empty |
+| Hidden window (close to tray) | pass | the log says `window: hidden or minimized`; `latency` kept coming at 1 per second (30 in 30 s), `live` stopped (0), PING stopped (RTT and est empty) as designed; with "keep measuring in the background" on, RTT 1.18 ms and est 2.77 ms came back while hidden; ESP32 STATS 250 inputs and 125 accepted a second throughout |
+| 8 ms keep-alive while hidden | not tested | the Omega reports 250 times a second even when idle, so the keep-alive never fires on this pad (`keepalives` stayed 0). Proving it needs the pad to stop reporting (switched off), which nobody could do in this run. `NtQueryTimerResolution` read 1 ms with the bridge running, stopped and hidden, but another program on the PC holds 1 ms too, so that proves nothing about the app |
+| Second launch | pass | the second process exited at once, the first showed its window (`window: visible`), `live` back at 30 per second |
+| 4 minute run in the app | pass | 240 of 240 seconds at 125 accepted, 0 refused, 0 bad writes, PC avg 0.019 ms (max 0.28 ms), RTT avg 1.17 ms, est avg 2.85 ms, sniff 0 |
+
+Checklist items of section 12.3 that this run covers: 2 (controller card data: `1B1C:3A29`, dualsense, USB, nominal
+scales, no rumble, from `get_state`; not the screen), 4 (port found and STATUS read; the version only after a boot, see
+below), 6 (partly: bundled flash works and the pairing survives; "no bridge firmware" banner and "Erase pairing and
+settings" not run on purpose), 10 (partly: gap, reset through `cfg` replies; not layout swap on the Switch, not a
+restart of the app or the ESP32), 11 (the latency panel against `headless`: same numbers, from the events, not from
+the screen), 14 (close hides, streaming continues; tray Stop/Start/Quit not clicked), 16, 17 (Python ran on the
+same hardware after the app was stopped, port free). Not run: 1, 3, 5, 7, 8 (a fresh pairing), 9 (nobody
+moved the pad), 12 (hot-plug), 13 (sleep/resume), 15 (the Run entry; the first start of the release exe wrote it
+because of `autostart_defaulted`, and it was removed again with `set_autostart(false)`), 18 (30 minutes: only 4).
+
+Findings, none fixed because none blocks the app:
+
+- **A Switch link drop once during a run** (`acl disconnected, reason 0x113`, remote user terminated), 32 s after the
+  first streaming that followed the app's flash. The firmware reconnected by itself in 1.6 s (states 2, 3, 4), the app
+  kept streaming and showed state 2 then 3 then 4. It did not happen in any of the 11 Python and headless runs of 30 s
+  or in the 4 minute run.
+- **The firmware version is not shown after a flash from the app.** The app reopens the port after the ESP32 has
+  rebooted, so it misses the boot LOG; `firmware_info.device` stays `null` until the next boot while the app has
+  the port (an EN tap). The boot LOG was read with `tools/procon_input.py --reset` instead.
+- **`pc/bridge.py --latency --latency-seconds 30` ended in an access violation** (`0xC0000005`) after the 30th
+  per-second line in 3 of 6 runs, before printing the summary (the other runs, one of them with `-X faulthandler`,
+  printed it and exited 0). Not investigated; it is the reference implementation, not the app.
+- Hot-plug (item 12) and the keep-alive with a silent pad (item 15) need a person and were not run.

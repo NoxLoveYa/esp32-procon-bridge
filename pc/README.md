@@ -11,6 +11,13 @@ and streams them over serial to the ESP32 firmware. The serial format is fixed i
 > **Status: experimental.** Unit tested without hardware, and the Scuf Omega HID side was measured
 > on a PC. The whole chain is not yet verified on a real Switch 2.
 
+> **Reference implementation.** The everyday way to use the bridge is the [Procon Bridge desktop app](../app/README.md).
+> This Python bridge stays as the reference command-line tool and as the oracle the app is tested against: the
+> app's Rust tests replay golden vectors generated from these modules (`app/tools/golden`), and CI fails when the
+> two disagree. It gets bug fixes; new behaviour is built in the app first and, when it changes something both
+> do (protocol, conversion, IMU), the same pull request updates this code and regenerates the goldens.
+> The app and this bridge cannot hold the COM port at the same time.
+
 ## Install
 
 Python 3.12. Developed and used on Windows; the unit tests also run on Linux (CI).

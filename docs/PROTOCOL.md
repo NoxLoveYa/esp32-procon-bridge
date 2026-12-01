@@ -71,14 +71,14 @@ An opaque 4-byte token. The firmware answers with PONG straight from the UART re
 
 ### 0x13 CONFIG (len = 3)
 
-`key (u8), value (u16 LE)`. Applies at once (key 0x04 at the next connection), is saved to NVS and survives reboots. The firmware answers with a LOG `cfg <key>=<value>`, or `cfg <key> rejected` when out of range. Defaults come from `config.h`.
+`key (u8), value (u16 LE)`. Applies at once (key 0x04 on the live link too, and again after every reconnection), is saved to NVS and survives reboots. The firmware answers with a LOG `cfg <key>=<value>`, or `cfg <key> rejected` when out of range. Defaults come from `config.h`.
 
 | Key | Meaning | Range |
 |---|---|---|
 | 0x01 | Minimum gap between 0x30 reports, ms | 1..100 |
 | 0x02 | Send mode: 0 = fixed cadence of the min gap; 1 = send on INPUT arrival, rate-limited by the min gap (a frame that arrives inside the gap is sent when the gap ends), plus a keep-alive `max(min gap, 15 ms)` after the last send when no INPUT arrives (`PROCON_KEEPALIVE_MS`) | 0..1 |
 | 0x03 | Gyro scaling: 0 = none; 1 = scale by elapsed/15 only when elapsed > 15 ms; 2 = always scale by elapsed/15 (elapsed = real time since the last sent 0x30, capped at 100 ms) | 0..2 |
-| 0x04 | Allow Bluetooth sniff mode: 0 = refuse sniff (stay in active mode), 1 = accept the Switch's sniff request | 0..1 |
+| 0x04 | Allow Bluetooth sniff mode: 0 = stay in active mode (the firmware still accepts the sniff the Switch 2 requires while the link comes up and refuses it once streaming starts), 1 = keep the sniff the Switch asks for | 0..1 |
 | 0xFF | Reset every key to its `config.h` default | value ignored |
 
 ## ESP32 -> PC
