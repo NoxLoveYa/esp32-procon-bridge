@@ -10,11 +10,15 @@ reports or drops, and check the gyro scale. About 30 minutes. You need the Scuf 
 receiver on the PC, the flashed ESP32 on USB, and the Switch 2 on a game or the controller test
 screen.
 
-Notation: `COM5` is the ESP32's port (`python pc/bridge.py --list` shows it). Run everything
-from the project root. Settings are saved on the ESP32, so each `--set` stays until you change
-it. Stop a run with Ctrl+C; it still prints the summary.
+Notation: `COM5` is the ESP32's port (the app's Devices list, or `headless --list`, shows it). The
+commands below are the `headless` example of `bridge-core`, the app's bridge without a window; run them
+from `app/` and write `HL` for `cargo run -p bridge-core --release --example headless --`. Close the
+app first: only one program can hold the COM port. You can do the same in the app (Settings for the values,
+Latency for the numbers and Copy summary); `HL` just prints the same per-second lines and a summary. Settings
+are saved on the ESP32, so each `--set` stays until you change it. A run with `--seconds N` ends by itself and
+prints the summary; without it, press Enter to stop.
 
-What the numbers mean (full table in [`pc/README.md`](../pc/README.md)):
+What the numbers mean:
 
 - `pc` is the PC's own time per report. Expect well under 0.3 ms.
 - `rtt` is the serial round trip PC to ESP32 and back, `1-way` is half of it.
@@ -39,23 +43,22 @@ What the numbers mean (full table in [`pc/README.md`](../pc/README.md)):
 
 ## 1. Flash the firmware, then pair
 
-1. `cd firmware`, then `pio run -t upload` (add `--upload-port COM5` if it does not find the
-   board). If it cannot enter the bootloader, hold BOOT, tap EN, release BOOT, retry.
-2. Back in the project root: `python pc/bridge.py --port COM5 --pair`. Wait for
-   `pairing confirmed`.
-3. On the Switch 2 open Controllers > Change Grip/Order. The bridge prints
-   `[esp32] state: streaming` once it is connected. See [`firmware/README.md`](../firmware/README.md) if it does not pair.
-4. Wake the Scuf (move a stick) and check that the bridge printed
-   `controller: 1B1C:3A29 ... layout=dualsense USB`. If `--raw` shows byte-for-byte identical
+1. Flash the firmware from the app (Firmware section), or `cd firmware`, then `pio run -t upload` (add
+   `--upload-port COM5` if it does not find the board). If it cannot enter the bootloader, hold BOOT, tap EN,
+   release BOOT, retry.
+2. From `app/`: `HL --port COM5 --pair`. Wait until the board reports `pairing`.
+3. On the Switch 2 open Controllers > Change Grip/Order. The bridge shows the state `streaming` once it is connected. See [`firmware/README.md`](../firmware/README.md) if it does not pair.
+4. Wake the Scuf (move a stick) and check that the bridge named the controller
+   (`1B1C:3A29 ... layout=dualsense USB`). If the app's raw report shows byte-for-byte identical
    reports forever, the pad is off or not linked to its receiver.
 
-Check the serial link is alive: `python pc/bridge.py --port COM5 --set reset --set-only` should print
+Check the serial link is alive: `HL --port COM5 --set reset --seconds 3` should print
 `[esp32] cfg ...` lines. That also puts the ESP32 back on its defaults before you start.
 
 ## 2. Baseline with the defaults, 60 s, while playing
 
 ```powershell
-python pc/bridge.py --port COM5 --set reset --set gap=8 --set mode=1 --set gyro=2 --set sniff=1 --latency --latency-seconds 60
+HL --port COM5 --set reset --set gap=8 --set mode=1 --set gyro=2 --set sniff=1 --seconds 60
 ```
 
 (That is the sniff-allowed baseline the firmware used before: gap 8, link in sniff. The firmware's
@@ -75,13 +78,13 @@ and a lower wait, until the link cannot carry it and reports get refused. Try
 15, 12, 10, 8, 6, 4 in this order. For each value:
 
 ```powershell
-python pc/bridge.py --port COM5 --set gap=10 --latency --latency-seconds 120
+HL --port COM5 --set gap=10 --seconds 120
 ```
 
 Play the whole 2 minutes. A value passes when the summary shows `refused total 0`, no `(eff N!)`
 next to the gap (the firmware did not back the gap off) **and** no link drop. Stop at the lowest
 passing gap: that is your setting. If a value fails, go back to the last passing one
-(`--set gap=<that> --set-only`) and use that.
+(`HL --port COM5 --set gap=<that> --seconds 3`) and use that.
 
 Do not trust a single quiet second: read the `ref` column and the `gap=` field over the run, and
 the `refused total` and the effective gap in the summary. Write the effective gap in the table's
@@ -93,7 +96,7 @@ Sniff mode lets the Switch slow the Bluetooth link down to save power, which add
 off, then repeat step 3 at your chosen gap and at the next lower one:
 
 ```powershell
-python pc/bridge.py --port COM5 --set sniff=0 --set gap=8 --latency --latency-seconds 120
+HL --port COM5 --set sniff=0 --set gap=8 --seconds 120
 ```
 
 The firmware applies a `sniff` change at once on the live link when it can. The `sniff` figure in
@@ -116,8 +119,8 @@ steady speed, a few times. Do the same slowly and quickly.
    turns too far or not far enough, try the other modes:
 
 ```powershell
-python pc/bridge.py --port COM5 --set gyro=1 --set-only
-python pc/bridge.py --port COM5 --set gyro=0 --set-only
+HL --port COM5 --set gyro=1 --seconds 3
+HL --port COM5 --set gyro=0 --seconds 3
 ```
 
 2. Repeat the 90-degree turns for each mode, keep the one that matches best at both speeds, then
@@ -187,12 +190,12 @@ Camera check (optional): frames per press (20 presses) and average:
 
 ## App vs Python (measured, dev PC, 2026-12-01)
 
-The Procon Bridge app ([`../app/`](../app/README.md)) against `pc/bridge.py` on the same PC, the same Scuf Omega
+The Procon Bridge app ([`../app/`](../app/README.md)) against the Python bridge it replaced (removed in 0.4) on the same PC, the same Scuf Omega
 (PS5 mode, 250 Hz) and the same ESP32 on a Switch 2 that was in a game (firmware 0.2.0 defaults: gap 6, mode 1,
 gyro 2, `sniff=0`). Every run is 30 s, one program at a time, back to back in one session (Python, headless
 default, headless `--priority tc`, repeated), `headless` being the app's bridge core with the same per-second
 lines. Values are the summary line of each run; the first second of a run (the rate is still settling) is in the
-averages. Python `--latency-seconds 30` ended in an access violation (exit code `0xC0000005`) after the last
+averages. The Python bridge's 30 s run ended in an access violation (exit code `0xC0000005`) after the last
 per-second line, before the summary, in 3 of its 6 runs here; the rows marked `*` are the average of the 29
 per-second lines from the second second on, so they have no p99.
 
@@ -237,12 +240,12 @@ Reading:
 - `esp no STATS`: the Switch link is not up; STATS are only sent while connected.
 - `pc max` jumps above 1 ms now and then: another program is using the CPU. Close it, or check
   that the first output line says `process HIGH, input thread TIME_CRITICAL`.
-- Serial write errors: add `--write-timeout 0.01` to the command. `WRITE FAILS n` is the same
-  problem showing up as zero or short writes instead of an exception.
+- Serial write errors: try another USB port or a shorter cable. `WRITE FAILS n` is the same
+  problem showing up as zero or short writes instead of an error.
 - `gap=8 (eff 32!)`: the firmware raised the gap because the Bluetooth link was congested. Use a
   larger configured gap; a smaller one cannot be carried.
 - The gyro reads 0 while the Scuf is off or out of range: that is intended. The PC sends gyro 0
   (and the last accel) when the pad's sensor stops updating for about 20 ms, so the Switch's
   camera does not keep turning.
 - `warning: STATS frame of 24 bytes ignored`: the firmware is older than this PC app; reflash it.
-- To go back to the defaults at any time: `python pc/bridge.py --port COM5 --set reset --set-only`.
+- To go back to the defaults at any time: `HL --port COM5 --set reset --seconds 3`, or Settings > Reset ESP32 to its defaults in the app.

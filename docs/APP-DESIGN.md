@@ -5,8 +5,15 @@ reads the controller, streams INPUT frames to the ESP32, pairs, applies settings
 latency, flashes the firmware, and lives in the system tray with autostart. Back to the
 [project README](../README.md); the serial contract stays [PROTOCOL.md](PROTOCOL.md).
 
-> Status: design only. No app code exists yet. Every latency target below is a target to check, not a
-> measurement. The Python figures quoted are the ones measured in `pc/README.md` and the brief.
+> **Note (V2):** `pc/` was removed in 0.4; mentions of it in this document describe where the port came from. The
+> golden generators (`app/tools/golden`) and the `golden-drift` job went with it: the JSON files are now frozen
+> fixtures pinned by SHA-256 (see [V2-DESIGN.md](V2-DESIGN.md) section 7 and `app/crates/*/tests/golden/README.md`).
+> The body below is the original design and is kept as written.
+
+> Status: implemented. The app is in [`app/`](../app/README.md) (Windows, Tauri 2; no release is published
+> yet) and this document is the design and build plan it was made from, kept as written. The latency
+> targets below were checked on hardware: the results are in [LATENCY.md](LATENCY.md) and
+> [RELEASE.md](RELEASE.md).
 
 ## 0. Recommendation in short
 

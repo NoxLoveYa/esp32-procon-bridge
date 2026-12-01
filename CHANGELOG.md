@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Rust firmware (`firmware-rs/`, V2): a CONFIG `0x04` or `0xFF` (or a debug command `0x73`, `0x75`, `0x77`)
+  that arrived before Bluetooth was up, or after a failed Bluetooth start, aborted the firmware: the policy
+  change was posted to the Bluedroid task, which does not exist yet, and `osi_thread_post` asserts. The
+  bridge core now refuses to post while Bluetooth is not up (LOG `sniff policy change not queued: applies at
+  the next connection`), and both the C firmware's `bt_btc_run` and the Rust shim's `shim_run` return false
+  unless `esp_bluedroid_get_status()` is enabled.
 - Firmware: the ESP32 was invisible to every Bluetooth inquiry. It entered *limited* discoverable
   mode, which makes Bluedroid write two inquiry access codes, but the ESP32 controller holds only
   one (it kept the limited one), so general inquiries got no answer. It now uses general
@@ -46,6 +52,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The golden fixtures (`app/crates/*/tests/golden/`, `procon-fw-core/tests/golden/`) are frozen: pinned by
+  SHA-256, no generator. A deliberate behaviour change adds a new fixture with a hand-derived expectation
+  (`tests/golden/README.md` of each crate).
+- `procon_input` is a Rust example (`bridge-core/examples/procon_input.rs`) instead of `tools/procon_input.py`;
+  it speaks protocol revision 2 and replaces the Python script.
 - Firmware defaults: `sniff` 0 (active link once streaming runs) and `gap` 6 ms. In sniff at 15 ms
   the Switch 2 link carried about 65 reports a second with 2 refused a second; active it carries 125 a
   second (every second 250 Hz INPUT frame, the report follows its frame by 0.2 ms) with none refused
@@ -58,8 +69,41 @@ All notable changes to this project are documented here. The format follows
   `upload-artifact` 7, `cache` 6); new jobs for the app (see Added); the golden generators are linted with
   ruff next to `pc/`.
 
+### Removed
+
+- The Python bridge `pc/` (sources, tests, README), the golden generators `app/tools/golden/`, the CI jobs
+  `pc` and `golden-drift`, and `app/scripts/stage-firmware.ps1` (replaced by the `stage` example of
+  `firmware-flash`). `tools/bt_inquiry.py` stays.
+
 ### Added
 
+- **V2: protocol revision 2 and INFO.** COMMAND `0x03` makes the firmware answer with an INFO frame (`0x25`):
+  implementation (C or Rust), version, board id, build tag, flags, chip revision and Bluetooth address. The
+  firmware also sends it once after boot. `docs/PROTOCOL.md` has the layout; INFO is optional for a firmware,
+  and the app works with revision 1 firmware that has none.
+- **C firmware 0.3.0**: protocol revision 2 (INFO, the board id of the board it was built for). The C
+  firmware stays the shipped one.
+- **Touchpad joystick mode** in the app (`bridge-core::touch`): the pad's touchpad acts as a second stick
+  (relative velocity, deadzone, curve, maximum deflection, combined with the physical stick by `add` or
+  `max`). The default mode is unchanged and byte-identical to before.
+- **Board framework**: one `boards/<id>/board.toml` per board (chip, flash, partitions, USB ids, pins,
+  firmware features), validated by the new `procon-boards` crate (`cargo run -p procon-boards --example
+  boards -- check ../boards`) and by CI, which also builds its matrix from the files. Design and how to add a
+  board: `docs/BOARDS.md`.
+- **Multi-board flashing**: the `firmware-flash` bundle manifest is schema 2 (one entry per board and
+  implementation) and the `stage` example (`cargo run -p firmware-flash --example stage`) builds and checks
+  the bundle from CI artifacts or a PlatformIO folder. The app detects the board on the connected chip, offers
+  an override, and refuses a chip or an image that does not fit the board.
+- **`procon-fw-core`** (`app/crates/procon-fw-core`): the firmware's logic in `no_std` Rust (settings,
+  pacing, the Pro Controller report builder, the SPI image, the link watchdog, INFO, and the bridge state
+  machine of `bt_hid.c`) behind small hardware traits. It is tested against the C modules by differential
+  tests (`--features c-parity`), against frozen fixtures, and by a deterministic simulation of the
+  Bluetooth flows S01 to S15 (`tests/sim.rs`).
+- **`firmware-rs/`**: the Rust ESP-IDF firmware that runs `procon-fw-core` on the same Bluedroid stack
+  (a small C shim keeps the Bluedroid internals), with a release and a debug-log build per board. **Experimental
+  and not shipped**: the C firmware stays the release until the hardware parity run (`firmware-rs/HW-PARITY-INPUTS.md`)
+  passes.
+- `docs/CONTROLLERS.md`: the supported controllers, their report layouts and how to add one.
 - **Desktop app 0.3.0** (`app/`, "Procon Bridge", Windows): the PC side as a Tauri 2 app in Rust and React,
   replacing the Python bridge for everyday use. It reads the controller (SCUF Omega receiver in PS5 mode,
   DualSense, DualSense Edge, DualShock 4), streams one INPUT frame per report over its own overlapped COM

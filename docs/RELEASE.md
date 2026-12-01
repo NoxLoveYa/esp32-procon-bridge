@@ -17,12 +17,41 @@ published until you do it by hand.
 |---|---|
 | `Procon-Bridge_<version>_x64-setup.exe` | NSIS installer, per user (`installMode: currentUser`), no administrator rights |
 | `Procon-Bridge-<version>-portable.zip` | `procon-bridge.exe`, `LICENSE`, `README.txt` (made by `app/scripts/portable.ps1`) |
-| `Procon-Bridge-firmware-<version>.zip` | `bootloader.bin`, `partitions.bin`, `firmware.bin`, `manifest.json`: the images embedded in the exe, for "Flash from file" |
+| `Procon-Bridge-firmware-<version>.zip` | The firmware bundle embedded in the exe, for "Flash from file": `manifest.json` (schema 2) and one folder of images per board (`esp32-devkit/bootloader.bin`, `partitions.bin`, `firmware.bin`) |
 | `SHA256SUMS.txt` | SHA-256 of the three files above |
 
-The exe carries the firmware it was built with (`app/src-tauri/build.rs` embeds the staged images), so the
+The exe carries the firmware it was built with (`app/src-tauri/build.rs` embeds the staged bundle), so the
 installer and the portable zip need nothing else. The firmware in a release is the firmware of the tagged commit,
 built by the same workflow.
+
+## Staging the firmware bundle
+
+The app embeds a firmware bundle from `app/src-tauri/firmware/` (not tracked by git). It is made by the `stage`
+example of the `firmware-flash` crate, which replaced `app/scripts/stage-firmware.ps1`:
+
+```
+firmware-<board>-c/              one folder per board and implementation (the CI artifacts)
+  bootloader.bin  partitions.bin  firmware.bin  build.json
+        │  cargo run -p firmware-flash --example stage -- --from <artifacts> --to src-tauri/firmware
+        ▼
+src-tauri/firmware/
+  manifest.json                  schema 2: impl, version, git, protocol, one entry per board
+  esp32-devkit/bootloader.bin  partitions.bin  firmware.bin
+```
+
+- `build.json` is written by the build job (`firmware-build` in `ci.yml`, `firmware` in `release.yml`):
+  `board`, `version` (`FW_VERSION`), `git`, `impl` (`c` or `rust`), `protocol`, and the file sizes. The CI artifact
+  of the C firmware is `firmware-esp32-devkit-c`.
+- `stage` checks every build against the layout of its board (`boards/<id>/`, crate `procon-boards`: bootloader,
+  partition table and app offsets, partition sizes, the protected `nvs` and `phy_init`), refuses a mix of versions or
+  of C and Rust firmware (`--impl c|rust` picks one), skips debug builds, writes the bundle and verifies it.
+- `--check` verifies an existing bundle and writes nothing: `cargo run -p firmware-flash --example stage -- --to
+  src-tauri/firmware --check` prints `bundle ok: 1 board`.
+- The manifest never chooses an offset. The app checks every segment against the board's layout when it reads the
+  manifest, and a segment that reaches a protected partition is rejected. A manifest of schema 1 (single board, the
+  0.2.0 and 0.3.0 releases) is still read: it is board `esp32-devkit` with an unknown implementation.
+- `src-tauri/build.rs` reads the manifest (schema 2 only) and embeds one `include_bytes!` per listed file. No
+  manifest, or an old one, means no bundled firmware: the app offers "Flash from file" only.
 
 ## Cut a release
 
@@ -65,7 +94,7 @@ built by the same workflow.
 The same steps as the `app-windows` job, from `app/`:
 
 ```powershell
-.\scripts\stage-firmware.ps1 -From ..\firmware\.pio\build\esp32dev    # after: cd ..\firmware; pio run -e esp32dev
+cargo run -p firmware-flash --example stage -- --pio ..\firmware\.pio\build\esp32dev    # after: cd ..\firmware; pio run -e esp32dev
 npm ci
 npm run tauri build         # target\release\procon-bridge.exe, target\release\bundle\nsis\Procon Bridge_<version>_x64-setup.exe
 npm run portable            # target\release\bundle\portable\Procon-Bridge-<version>-portable.zip
@@ -79,16 +108,16 @@ A local build is not byte-for-byte the CI build; only the CI build is released.
 
 | Job | Runs on | What it runs |
 |---|---|---|
-| `pc` | Ubuntu, Windows | `python -m pytest pc` |
-| `lint` | Ubuntu | `ruff check` (errors only) on `pc/` and `app/tools/golden/` |
+| `lint` | Ubuntu | `ruff check tools --select E9,F` (syntax errors and unused or undefined names only) on `tools/` |
 | `docs-links` | Ubuntu | `python -I tools/check_md_links.py`: every relative link and `#anchor` in every `.md` file resolves |
 | `firmware-tests` | Ubuntu | `pio test -e native` |
-| `firmware-build` | Ubuntu | `pio run -e esp32dev`, uploads the artifact `esp32dev-firmware` |
+| `firmware-build` | Ubuntu | `pio run -e esp32dev`, writes `build.json` next to the images, uploads the artifact `firmware-esp32-devkit-c` |
 | `app-version` | Ubuntu | `node scripts/version.mjs check`: one version in all five places |
-| `app-rust` | Ubuntu, Windows | `cargo fmt --all --check`, clippy with `-D warnings` and `cargo test` for `procon-protocol`, `bridge-core`, `firmware-flash` (all with `--locked`), then the release-mode `imu_drift` and `no_alloc` tests |
-| `golden-drift` | Ubuntu | the three generators of `app/tools/golden` with `--check` against `pc/` (Python 3.12) |
+| `app-rust` | Ubuntu, Windows | `cargo fmt --all --check`, clippy with `-D warnings` and `cargo test` for `procon-protocol`, `bridge-core`, `firmware-flash` (all with `--locked`), then the release-mode `imu_drift` and `no_alloc` tests. The `golden_frozen` tests of `procon-protocol` and `bridge-core` fail when a golden fixture is edited |
 | `app-frontend` | Ubuntu | `npm ci`, `typecheck`, `test`, `build` |
-| `app-windows` | Windows, needs `firmware-build` | stage the firmware artifact, `npm ci`, `npm run build`, clippy and `cargo test` for the whole workspace, the headless timing smoke (allowed to fail), `npm run tauri build`, `npm run portable`, uploads the artifact `procon-bridge-windows` |
+| `firmware-rs-build` | Ubuntu, needs `boards`, `firmware-build` | the Rust firmware, one run per board (experimental, not bundled in the app): the sdkconfig checks (`check_sdkconfig.py`, and `--generated` against the C firmware's generated sdkconfig), build, clippy, fmt, `images.sh`, the debug-log build and images, then prunes stale IDF builds before the cache is saved. About 30 minutes cold, a few warm |
+| `app-stage-rust` | Ubuntu, needs `firmware-build`, `firmware-rs-build` | `stage --impl rust` into a temporary folder, then `stage --check` on it. Its own job so that the Rust build never delays `app-windows` |
+| `app-windows` | Windows, needs `firmware-build` | stage the firmware artifacts with the `stage` example (see "Staging the firmware bundle"), `npm ci`, `npm run build`, clippy and `cargo test` for the whole workspace, the headless timing smoke (allowed to fail), `npm run tauri build`, `npm run portable`, uploads the artifact `procon-bridge-windows` |
 
 `src-tauri` is only compiled on Windows: it needs the built `dist/` and the Windows SDK. The Linux leg of
 `app-rust` therefore covers the pure crates, and is also the first run of `bridge-core`'s Linux link and the
@@ -123,7 +152,7 @@ installer's behaviour does not change.
 - The installer, a portable copy and a `tauri dev` run share the identifier, so they share settings, and only one
   of them should hold the controller and the COM port at a time. Release builds allow one running instance.
 - The firmware version shown in the app is the one in the bundled `manifest.json`
-  (`FW_VERSION` of `firmware/src/main.c`); it is independent of the app version. Bump `FW_VERSION` when the
+  (`FW_VERSION` of `firmware/src/main.c`, through `build.json`); it is independent of the app version. Bump `FW_VERSION` when the
   firmware changes.
 - Dependabot opens weekly pull requests for Cargo and npm (`/app`), pip and the Actions used here. `espflash` is
   pinned (`=4.7.0`) on purpose and ignored by it.
@@ -167,7 +196,7 @@ scales, no rumble, from `get_state`; not the screen), 4 (port found and STATUS r
 below), 6 (partly: bundled flash works and the pairing survives; "no bridge firmware" banner and "Erase pairing and
 settings" not run on purpose), 10 (partly: gap, reset through `cfg` replies; not layout swap on the Switch, not a
 restart of the app or the ESP32), 11 (the latency panel against `headless`: same numbers, from the events, not from
-the screen), 14 (close hides, streaming continues; tray Stop/Start/Quit not clicked), 16, 17 (Python ran on the
+the screen), 14 (close hides, streaming continues; tray Stop/Start/Quit not clicked), 16, 17 (the Python bridge ran on the
 same hardware after the app was stopped, port free). Not run: 1, 3, 5, 7, 8 (a fresh pairing), 9 (nobody
 moved the pad), 12 (hot-plug), 13 (sleep/resume), 15 (the Run entry; the first start of the release exe wrote it
 because of `autostart_defaulted`, and it was removed again with `set_autostart(false)`), 18 (30 minutes: only 4).
@@ -180,8 +209,9 @@ Findings, none fixed because none blocks the app:
   or in the 4 minute run.
 - **The firmware version is not shown after a flash from the app.** The app reopens the port after the ESP32 has
   rebooted, so it misses the boot LOG; `firmware_info.device` stays `null` until the next boot while the app has
-  the port (an EN tap). The boot LOG was read with `tools/procon_input.py --reset` instead.
-- **`pc/bridge.py --latency --latency-seconds 30` ended in an access violation** (`0xC0000005`) after the 30th
-  per-second line in 3 of 6 runs, before printing the summary (the other runs, one of them with `-X faulthandler`,
-  printed it and exited 0). Not investigated; it is the reference implementation, not the app.
+  the port (an EN tap). The boot LOG was read with the scripted INPUT tool (`procon_input --reset`, then a Python script) instead.
+- **The Python bridge's `--latency --latency-seconds 30` run ended in an access violation** (`0xC0000005`) after the
+  30th per-second line in 3 of 6 runs, before printing the summary (the other runs, one of them with
+  `-X faulthandler`, printed it and exited 0). Not investigated; it was the reference implementation (removed in
+  0.4), not the app.
 - Hot-plug (item 12) and the keep-alive with a silent pad (item 15) need a person and were not run.

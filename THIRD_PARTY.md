@@ -20,7 +20,8 @@ If you believe something here is attributed wrongly, please open an issue.
 | [mart1nro/joycontrol](https://github.com/mart1nro/joycontrol) (original of mzyy94's fork) | GPL-3.0 | Concepts only; no code taken |
 | [decryptu/pokeldn](https://github.com/decryptu/pokeldn) `hardware_pad` page | AGPL-3.0 | Read only for measured Bluedroid behaviour (15 ms congestion, back-off times); no code |
 | [wozt/pcble2gamepad](https://github.com/wozt/pcble2gamepad) | GPL-3.0 | Read only for the Switch 2 validation status; no code |
-| Linux kernel `drivers/hid/hid-nintendo.c` and `drivers/hid/hid-playstation.c` | GPL-2.0 | Axis conventions, IMU resolutions and calibration formulas (facts and constants); no code |
+| [pedjaaaaa/Scuf-Omega-PS5-for-PC](https://github.com/pedjaaaaa/Scuf-Omega-PS5-for-PC) | MIT | Facts only: the SCUF receiver in PS mode puts the touch block one byte early; no code |
+| Linux kernel `drivers/hid/hid-nintendo.c` and `drivers/hid/hid-playstation.c` | GPL-2.0 | Axis conventions, IMU resolutions and calibration formulas, and the touchpad report layout of `hid-playstation.c` (facts and constants); no code |
 | [SDL](https://github.com/libsdl-org/SDL) `SDL_hidapi_switch.c`, `SDL_hidapi_ps4.c`, `SDL_hidapi_ps5.c` | zlib | Axis conversion between the Pro Controller and PlayStation pads, report layouts, IMU sample order; no code |
 
 Repository URLs and licenses were checked against the GitHub API on 2026-11-30.
@@ -34,11 +35,31 @@ Not vendored. Installed at build or run time.
 | [ESP-IDF](https://github.com/espressif/esp-idf) 5.5 (via PlatformIO `espressif32@6.13.0`) | Apache-2.0 | Firmware framework, including the Bluedroid Bluetooth stack |
 | [PlatformIO](https://platformio.org/) | Apache-2.0 | Firmware build and test tool |
 | [Unity](https://github.com/ThrowTheSwitch/Unity) | MIT | Firmware host unit tests (fetched by PlatformIO) |
-| [hidapi](https://pypi.org/project/hidapi/) (Python package) | BSD-3-Clause, GPL-3.0 or the HIDAPI license (dual) | PC app: HID access |
-| [pyserial](https://pypi.org/project/pyserial/) | BSD-3-Clause | PC app: serial port |
-| [pytest](https://pytest.org/) | MIT | PC app tests |
 
-All of these are compatible with using them from a GPL-3.0 project.
+All of these are compatible with using them from a GPL-3.0 project. The scripts in `tools/` use the Python
+standard library only.
+
+The firmware, in C and in Rust, links Espressif's closed-source Bluetooth controller library
+(`libbtdm_app.a`, part of the ESP-IDF distribution and licensed by Espressif for use on its chips). It is not
+vendored here: the build fetches it with ESP-IDF.
+
+### Rust firmware (`firmware-rs/`)
+
+Not vendored: the build fetches them, and `firmware-rs/Cargo.lock` pins the crates. Versions are the ones of
+`docs/V2-DESIGN.md` section 3.5; licenses are the ones the packages declare (read on 2026-12-01). The firmware's
+own license is GPL-3.0-only. The lock file holds 152 packages for the firmware and its build script, 4 of them this
+project's own crates; the others are MIT, Apache-2.0, Zlib, ISC, BSD-3-Clause or Unlicense, mostly as
+"MIT OR Apache-2.0".
+
+| Dependency | License | Used by |
+|---|---|---|
+| [ESP-IDF](https://github.com/espressif/esp-idf) v5.5.3 (cloned by esp-idf-sys; the same release as the C firmware's PlatformIO build) | Apache-2.0 | Firmware framework, including the Bluedroid Bluetooth stack that `components/procon_bt_shim` is compiled against |
+| [esp-idf-sys](https://github.com/esp-rs/esp-idf-sys) 0.39.0, [esp-idf-hal](https://github.com/esp-rs/esp-idf-hal) 0.48.0, [esp-idf-svc](https://github.com/esp-rs/esp-idf-svc) 0.54.2 | MIT OR Apache-2.0 | Raw IDF bindings and the IDF build, UART and threads, NVS |
+| [embuild](https://github.com/esp-rs/embuild) 0.33.7 | MIT OR Apache-2.0 | `build.rs`: links the IDF build |
+| [ldproxy](https://github.com/esp-rs/embuild) 0.3.5 | MIT OR Apache-2.0 | Linker proxy of the esp-idf-sys builds |
+| [espup](https://github.com/esp-rs/espup) 0.19.0 and the esp Rust toolchain 1.100.0.0 ([esp-rs/rust-build](https://github.com/esp-rs/rust-build)) | MIT OR Apache-2.0 (espup); Rust and its LLVM fork under their own licenses (MIT OR Apache-2.0, Apache-2.0 with LLVM exceptions) | Xtensa `rustc` and its installer: build tools, not linked into the image |
+| Xtensa GCC `xtensa-esp-elf` 14.2.0 (installed by esp-idf-sys) | GPL-3.0-or-later with the GCC runtime library exception | Cross compiler of the IDF's C code: a build tool |
+| [critical-section](https://crates.io/crates/critical-section) 1.2 (through esp-idf-hal) | MIT OR Apache-2.0 | Critical sections |
 
 ### Desktop app (`app/`)
 
@@ -58,8 +79,11 @@ Rust, direct dependencies (the lock file holds 490 third-party crates in total):
 | [rtrb](https://crates.io/crates/rtrb), [crossbeam-channel](https://crates.io/crates/crossbeam-channel) | MIT OR Apache-2.0 | Wait-free rings, command channel |
 | [triple_buffer](https://crates.io/crates/triple_buffer) 9 | MPL-2.0 | Latest controller state to the supervisor |
 | serde, serde_json, thiserror, sha2 | MIT OR Apache-2.0 | Types, settings file, errors, image checksums |
+| [toml](https://crates.io/crates/toml) 1.2 | MIT OR Apache-2.0 | `procon-boards`: the board files (`boards/<id>/board.toml`) |
+| [critical-section](https://crates.io/crates/critical-section) 1.2 | MIT OR Apache-2.0 | `procon-fw-core`: the critical sections of the bridge state |
 | tracing, tracing-subscriber, tracing-appender | MIT | Logging |
 | proptest (tests only) | MIT OR Apache-2.0 | Decoder robustness tests |
+| [cc](https://crates.io/crates/cc) (optional, dev only: the `c-parity` tests of `procon-fw-core`) | MIT OR Apache-2.0 | Compiles the C firmware's pure modules for the differential tests |
 
 npm, direct dependencies:
 

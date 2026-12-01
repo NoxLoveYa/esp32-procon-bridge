@@ -14,11 +14,11 @@ DualSense Edge and DualShock 4 are supported too.
 
 On the PC side you run the **Procon Bridge app** for Windows ([`app/`](app/README.md)): it pairs, shows the
 controller and the latency live, applies the ESP32 settings, flashes the firmware and lives in the system
-tray. The Python bridge in [`pc/`](pc/README.md) is the reference command-line implementation and the test
-oracle of the app.
+tray. A command-line runner of the same bridge ships as a cargo example (see
+[Command line](#command-line)).
 
-> **Status: experimental.** The app, the Python bridge and the firmware are unit tested on a host (168 Python
-> tests, Rust and front-end tests for the app, 127 C test cases) and the firmware builds, but **the full
+> **Status: experimental.** The app and the firmware are unit tested on a host (Rust and front-end tests for
+> the app, 137 C test cases for the firmware) and the firmware builds, but **the full
 > chain has not been verified on a real Switch 2 yet.** Switch 2 compatibility of the ESP32 Bluetooth stack
 > is unproven, and every latency figure below that involves the console is a prediction, not a measurement.
 > **Help wanted:** if you have an ESP32 and a Switch 2, please run the
@@ -29,7 +29,7 @@ oracle of the app.
 ## How it works
 
 ```
-  SCUF Omega /          PC (app/, pc/)               ESP32 (firmware/)             Switch 2
+  SCUF Omega /          PC (app/)                    ESP32 (firmware/)             Switch 2
   DualSense / DS4
  +--------------+  USB  +--------------------+  USB serial   +--------------------+  Bluetooth  +-----------+
  |  controller  |======>| read HID reports,  |==============>| emulate a Pro      |============>| sees a    |
@@ -55,8 +55,7 @@ answers the Switch's handshake and sends 0x30 input reports at a rate set at run
   has Bluetooth Classic.
 - A USB cable for the ESP32.
 - A **Windows 10 or 11 PC** for the app (it also needs the WebView2 runtime, part of Windows 11 and of
-  current Windows 10). The Python bridge needs Python 3.12; it is developed and used on Windows, and its unit
-  tests also run on Linux.
+  current Windows 10).
 - A Nintendo Switch 2 (a Switch 1 uses the same Pro Controller protocol but is not the target).
 
 ## Quick start
@@ -81,30 +80,34 @@ answers the Switch's handshake and sends 0x30 input reports at a rate set at run
 
 The close button hides the app to the tray and the bridge keeps running; quit from the tray icon.
 
-### Reference command line (`pc/`)
+### Command line
 
-The Python bridge does the same job from a terminal and is what the app is tested against:
+The same bridge runs without a window as the `headless` example of `bridge-core` (needs [Rust](https://rustup.rs/);
+every option is in the header of
+[`app/crates/bridge-core/examples/headless.rs`](app/crates/bridge-core/examples/headless.rs)):
 
 ```
-pip install -r pc/requirements.txt
-python pc/bridge.py --list
-python pc/bridge.py --port COM5 --pair
-python pc/bridge.py --port COM5 --set gap=8 --set mode=1 --latency --latency-seconds 60
+cd app
+cargo run -p bridge-core --release --example headless -- --list
+cargo run -p bridge-core --release --example headless -- --port COM5 --pair
+cargo run -p bridge-core --release --example headless -- --port COM5 --set gap=8 --set mode=1 --seconds 60
 ```
 
-Replace `COM5` with your ESP32's port. Only one of the app and the Python bridge can hold the COM port at a
-time. See [firmware/README.md](firmware/README.md) for pairing problems and [pc/README.md](pc/README.md) for
-every option.
+`procon_input` is a test tool for the firmware: it sends scripted button presses with no gamepad
+(`cargo run -p bridge-core --example procon_input -- --help`).
+
+Replace `COM5` with your ESP32's port. Only one program can hold the COM port at a time: close the app first.
+See [firmware/README.md](firmware/README.md) for pairing problems.
 
 ## Latency
 
 Lowest latency is the main goal, and the design choices follow from it: an INPUT frame is sent for
 every controller report with no batching, the ESP32 UART hands a frame to its receive task right
 after the last byte, the send task preempts the receive task, Bluetooth sniff mode can be refused, and the report spacing can be changed
-at run time (the app's Settings, or `--set gap=N` of the Python bridge) without reflashing.
+at run time (the app's Settings, or `--set gap=N` of `headless`) without reflashing.
 
-What is measured so far (Python bridge, no ESP32, Scuf Omega receiver in PS5 mode on Windows 11; the app's
-targets are in [docs/APP-DESIGN.md](docs/APP-DESIGN.md) section 4.4 and have not been measured yet):
+What is measured so far (Scuf Omega receiver in PS5 mode on Windows 11, first with the original Python bridge and
+no ESP32; the app's own run is in [docs/LATENCY.md](docs/LATENCY.md)):
 
 | Part | Measured |
 |---|---|
@@ -112,9 +115,8 @@ targets are in [docs/APP-DESIGN.md](docs/APP-DESIGN.md) section 4.4 and have not
 | PC processing (HID read to serial write returned) | 0.03 ms average, 0.16 ms max |
 
 What is designed but **not yet measured on hardware**: the ESP32 side (serial round trip, wait
-before the send call, Bluetooth stack enqueue time) and the whole chain to a Switch 2. The `--latency`
-mode of the Python bridge (and the app's Latency section) shows those numbers per second once the
-hardware is connected, and the `est` figure is a
+before the send call, Bluetooth stack enqueue time) and the whole chain to a Switch 2. The app's Latency
+section (and `headless`) shows those numbers per second once the hardware is connected, and the `est` figure is a
 **lower bound**: it stops where the report is handed to the Bluetooth stack and does not include
 Bluetooth controller queueing, sniff waits, air time or the Switch's processing. The only end-to-end
 figure is the 240 fps camera test in [docs/LATENCY.md](docs/LATENCY.md).
@@ -123,11 +125,13 @@ figure is the 240 fps camera test in [docs/LATENCY.md](docs/LATENCY.md).
 
 | Doc | Contents |
 |---|---|
-| [app/README.md](app/README.md) | Procon Bridge desktop app: install, build, develop with the mock backend, test, golden vectors |
+| [app/README.md](app/README.md) | Procon Bridge desktop app: install, build, develop with the mock backend, test, frozen golden fixtures |
 | [docs/APP-DESIGN.md](docs/APP-DESIGN.md) | Design of the app: threads, data flow, flashing, front-end, work packages |
 | [docs/RELEASE.md](docs/RELEASE.md) | How a release is built and published, CI jobs, the unsigned installer |
-| [pc/README.md](pc/README.md) | Python reference bridge: options, supported controllers, button map, gyro, rumble, troubleshooting |
-| [firmware/README.md](firmware/README.md) | ESP32 firmware: build, flash, pairing, behaviour, known limitations |
+| [docs/CONTROLLERS.md](docs/CONTROLLERS.md) | Supported controllers, button map, gyro conversion, rumble, troubleshooting an unknown adapter |
+| [docs/BOARDS.md](docs/BOARDS.md) | Supported boards, the board file format, how to add a board |
+| [firmware/README.md](firmware/README.md) | ESP32 firmware (C, the shipped one): build, flash, pairing, behaviour, known limitations |
+| [firmware-rs/README.md](firmware-rs/README.md) | The experimental Rust firmware: same behaviour on the same Bluetooth stack, not shipped yet (the C firmware stays the release until the hardware parity run passes) |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, data flow, threads, timing budget, where to change what |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | Serial contract between the two halves |
 | [docs/LATENCY.md](docs/LATENCY.md) | Hardware test plan and results table |

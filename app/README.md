@@ -4,11 +4,11 @@ The Windows app of [esp32-procon-bridge](../README.md). It reads a PlayStation-s
 receiver in PS5 mode, DualSense, DualSense Edge, DualShock 4), converts it to Switch Pro Controller values and
 streams one INPUT frame per controller report over USB serial to the ESP32 that pairs with a Nintendo Switch 2.
 It also pairs, applies the ESP32 settings, shows the controller and the latency live, flashes the firmware and
-sits in the system tray. It replaces the Python bridge in [`../pc/`](../pc/README.md), which stays as the reference
-implementation and the test oracle.
+sits in the system tray. It replaced the Python bridge that the project started with; that bridge was removed in
+0.4 and the behaviour it defined lives on in the frozen golden fixtures (see "Golden fixtures").
 
 > **Status: experimental.** Built and tested on a host. One hardware run on a dev PC (Scuf Omega, ESP32, Switch 2:
-> flash from the app, pairing kept, streaming 125 reports a second, PC time 0.018 ms against Python's 0.058 ms) is
+> flash from the app, pairing kept, streaming 125 reports a second, PC time 0.018 ms against the Python bridge's 0.058 ms) is
 > recorded in [`../docs/RELEASE.md`](../docs/RELEASE.md) and [`../docs/LATENCY.md`](../docs/LATENCY.md); the rest of
 > the checklist in [`../docs/APP-DESIGN.md`](../docs/APP-DESIGN.md) section 12.3 (hot-plug, sleep, long play) is open.
 
@@ -35,6 +35,67 @@ bridge keeps running; quit from the tray icon.
 | Logs (`procon-bridge.<date>.log`, last 7 days) | `%LOCALAPPDATA%\dev.proconbridge.app\logs\` |
 | Launch on Windows startup | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value ends with `--minimized` |
 
+## Touchpad mode
+
+On a DualSense or DualShock 4 the touchpad can drive a stick (the SCUF Omega receiver's touch layout is a best guess
+until it is checked on the real pad). **Settings → Touchpad** has two modes:
+
+- **Capture button** (default): pressing the touchpad is the Switch's Capture button, as before, and nothing else is read from the pad.
+- **Joystick**: a finger sliding on the touchpad moves the left or right stick of the Switch by its *speed* (relative
+  mapping, so lifting and re-landing does not jump). Finger speed goes through smoothing, a deadzone, a response curve
+  (linear, power, S-curve, or a custom curve of 2 to 8 points you drag in the editor) and a max deflection, then joins
+  the physical stick (**Add**, clamped to the circle, or **Max**). **Release** eases the stick back to the centre when
+  the finger lifts. **Invert Y** and the touchpad press (Capture, a press of the stick, or nothing) are settings too.
+
+Defaults (`mapping.touchpad` in `settings.json`): joystick off, right stick, power curve 1.5, sensitivity 1.0, deadzone
+0.05, max deflection 1.0, smoothing 20 ms, release 40 ms, combine add, invert Y off, click Capture. At sensitivity 1
+a swipe of 1.5 pad widths per second gives full deflection. The ranges and the maths are in
+[`../docs/V2-DESIGN.md`](../docs/V2-DESIGN.md) section 6; Rust refuses a value outside them with one sentence
+(`touchpad.sensitivity must be 0.1..10, got 12`), and the page checks the same ranges first (`src/ui/touchForm.ts`).
+
+The live view shows, in joystick mode, the touchpad with the finger dots and an arrow for what the touchpad adds, a thin
+arrow on the target stick's plot, and in Settings the curve editor with a dot for your finger on the curve. All of it
+comes from the `live` event (`LiveFrame.ps.touch` and `LiveFrame.touch`). The page and Rust must draw the same curve:
+`src/ui/touch_curve.fixture.json` holds what Rust computes for every curve kind, and `src/ui/touchCurve.test.ts` checks the
+TypeScript against it to 1e-9. After a change to a curve in `bridge-core/src/touch.rs`:
+
+```powershell
+cargo test -p bridge-core --test touch -- --ignored --exact write_curve_fixture
+```
+
+With `?mock` the fake pad has a finger that swipes at different speeds, so the preview works without a controller; drag
+on the touchpad box of the live view to put your own finger on it.
+
+## Board detection
+
+The app works out which board the ESP32 is, so it flashes the image that fits (design:
+[`../docs/V2-DESIGN.md`](../docs/V2-DESIGN.md) sections 4 and 5.6; the INFO frame is in
+[`../docs/PROTOCOL.md`](../docs/PROTOCOL.md)). The order, from the most to the least certain:
+
+1. **Your choice**: **Firmware → Board** has a list (Automatic, or a board of the registry). It is saved as
+   `devices.board`. A board you choose is still checked against the chip before anything is written; a mismatch is
+   refused, never forced.
+2. **The firmware's INFO frame**: when the first STATUS arrives the app sends COMMAND `0x03` (again after 0.5 s and
+   1 s). A firmware of protocol revision 2 (C 0.3.0, Rust) answers with its board, version, implementation (C or
+   Rust), chip, revision and BD address; the EspCard and the Firmware section show them, and the version is known
+   right after a flash, without waiting for a boot line. A first boot reports the BD address as zero: the app asks
+   again when the Switch side moves past pairing, and after 2, 4 and 8 seconds.
+3. **A chip reading**: **Detect board** (and every flash of a board that is only guessed) releases the port, reads the
+   chip with espflash, resets the board once and reopens the port, so the Switch link drops for a few seconds. It never
+   runs by itself while the bridge streams. A chip that cannot run the bridge (anything but a dual-core ESP32 with
+   Bluetooth Classic: S2, S3, C-series, H2, P4, a single-core ESP32-SOLO) shows the sentence from
+   `procon-boards::chips` and turns both Flash buttons off.
+4. **A guess**: a firmware that does not answer INFO in 1.5 s is a *legacy firmware* (protocol 1, 0.2.x), which only
+   ever ran on `esp32-devkit`; its version comes from the boot LOG when the app sees one. Otherwise the only board
+   whose `usb.bridges` list the port's VID:PID is assumed. The serial ports the app offers are the union of those
+   lists (`bridge-core::discovery::serial_vidpids`).
+
+`bridge-state` carries `board` (`id`, `name`, `source`: `override`, `firmware`, `detected` or `assumed`), `detect` (the last
+reading: `idle`, `running`, `found`, `unsupported`, `failed`, its message, the chip facts and the boards that fit) and, on
+`esp`, `info` and `protocol`. `select_board` and `detect_board` are the two new commands; `firmware_info` also lists the
+boards of the registry. The mock has a scenario for each case (`c-firmware`, `legacy-firmware`, `detected`,
+`unsupported-chip`).
+
 ## Layout
 
 ```
@@ -43,14 +104,14 @@ app/
   crates/
     procon-protocol/           serial frames, CRC-8, decoder, CONFIG key table (no I/O)
     bridge-core/               HID, parsers, conversion, IMU, rumble, serial link, supervisor, stats, settings
-      examples/headless.rs     command-line runner: same per-second lines and summary as `bridge.py --latency`
+      examples/headless.rs     command-line runner: per-second latency lines and a summary
+      examples/procon_input.rs scripted INPUT source for firmware tests (no gamepad), see below
     firmware-flash/            espflash wrapper: manifest, image checks, flash job, progress
       examples/flash_cli.rs
   src-tauri/                   Tauri 2 shell: commands, events, tray, autostart, settings file, logging
     firmware/                  staged firmware images, embedded in the exe (git-ignored)
   src/                         React 19 + zustand front-end (Vite)
-  scripts/                     run-tests.mjs, stage-firmware.ps1, portable.ps1, version.mjs
-  tools/golden/                Python generators of the golden test vectors (run against ../pc)
+  scripts/                     run-tests.mjs, portable.ps1, version.mjs
 ```
 
 How the threads, the data flow and the hand-offs fit together: [`../docs/APP-DESIGN.md`](../docs/APP-DESIGN.md)
@@ -73,15 +134,16 @@ from file". To embed the firmware, build or download it and stage it first:
 
 ```powershell
 # from a local PlatformIO build (cd ..\firmware; pio run -e esp32dev) ...
-.\scripts\stage-firmware.ps1 -From ..\firmware\.pio\build\esp32dev
-# ... or from the CI artifact `esp32dev-firmware`, unpacked into a folder
-.\scripts\stage-firmware.ps1 -From C:\path\to\esp32dev-firmware
+cargo run -p firmware-flash --example stage -- --pio ..\firmware\.pio\build\esp32dev
+# ... or from the CI artifacts (firmware-<board>-c folders, each with a build.json), unpacked into one folder
+cargo run -p firmware-flash --example stage -- --from C:\path\to\artifacts
 ```
 
-`src-tauri/build.rs` embeds the images only when all four files (`bootloader.bin`, `partitions.bin`,
-`firmware.bin`, `manifest.json`) are in `src-tauri/firmware/`. The script reads the firmware version from
-`firmware/src/main.c` and the offsets from `firmware/partitions.csv`, and fails when the layout the flash crate
-protects has changed.
+`src-tauri/build.rs` embeds the images that `src-tauri/firmware/manifest.json` (schema 2) lists: `manifest.json` and
+one folder of `bootloader.bin`, `partitions.bin`, `firmware.bin` per board. The `stage` example reads the version
+from `firmware/src/main.c` (`--pio`) or `build.json` (`--from`), checks every image against the board's layout in
+`boards/<id>/`, and fails when it does not fit. `stage --to src-tauri/firmware --check` verifies a staged bundle.
+How the bundle is built and released: [docs/RELEASE.md](../docs/RELEASE.md#staging-the-firmware-bundle).
 
 ```powershell
 npm run tauri build     # target\release\procon-bridge.exe and the NSIS installer in target\release\bundle\nsis
@@ -99,7 +161,7 @@ npm run dev             # Vite on http://localhost:1422
 Open **http://localhost:1422/?mock** in a browser. The page then talks to a fake backend (`src/mock.ts`) that walks
 the same states and emits the same events at the same rates as the real bridge, so the whole UI can be built and
 reviewed without a controller or an ESP32. Add `&scenario=<name>` (for example `pairing`, `port-busy`, `flashing`,
-`no-controller`) to jump to a state, or use the Mock panel on the page. Outside Tauri the mock is used even without
+`no-controller`, `legacy-firmware`, `unsupported-chip`) to jump to a state, or use the Mock panel on the page. Outside Tauri the mock is used even without
 `?mock`.
 
 ```powershell
@@ -136,25 +198,29 @@ Latency check without hardware (a fake 250 Hz pad, no serial port):
 cargo run -p bridge-core --release --example headless -- --fake-pad --no-serial --seconds 5
 ```
 
-With a board, `--port COMx` replaces `--no-serial`; it prints the same lines as `python pc/bridge.py --latency`.
+With a board, `--port COMx` replaces `--no-serial`; it prints the same per-second lines as the app's Latency section.
 
-### Golden vectors: the Python rule
-
-The Rust port must give the same bytes as `pc/`. The JSON files under `crates/*/tests/golden/` are generated
-from the Python code and replayed by the Rust tests.
-
-**When behaviour that exists in both (protocol, conversion, IMU, rumble, latency statistics) changes: change the
-Python first, regenerate the goldens, and fix the Rust until `cargo test` passes.** Never edit a golden file by
-hand and never loosen a Rust test to make it pass.
+Firmware tests without a gamepad: `procon_input` opens the port itself (DTR and RTS low, no reset), sends INPUT
+frames at 250 Hz with the buttons you script, and prints LOG and STATUS frames and one STATS line per second. It
+uses `procon-protocol` directly, not the supervisor. Close the app first.
 
 ```powershell
-python -I tools/golden/gen_protocol.py            # rewrite the JSON
-python -I tools/golden/gen_convert.py
-python -I tools/golden/gen_stats.py
-python -I tools/golden/gen_protocol.py --check    # "protocol.json up to date", exit 1 on drift (CI does this)
+cargo run -p bridge-core --example procon_input -- --port COM3 --pair --press L+R --at 3 --hold 0.3 --duration 120
+cargo run -p bridge-core --example procon_input -- --dump-frames 1     # no port: print and self-check the first frame
+cargo run -p bridge-core --example procon_input -- --help
 ```
 
-Details: [`tools/golden/README.md`](tools/golden/README.md).
+### Golden fixtures: frozen
+
+The JSON files under `crates/*/tests/golden/` were generated from the Python reference bridge at commit `8950b84`
+and are replayed by the Rust tests: protocol bytes and decoder events, report conversion, the IMU window, rumble
+decoding and the latency text. The Python code is gone, so the files are the record of a second implementation.
+
+**Never edit or regenerate them.** `tests/golden_frozen.rs` in `procon-protocol` and `bridge-core` pins each file
+by SHA-256 and fails with "golden fixtures are frozen: never edit them; add a new fixture with a hand-checked
+expectation instead". `*.json` is pinned to LF in `.gitattributes` so the hash is the same on every platform. A
+deliberate behaviour change adds a new fixture with a hand-derived expectation and pins it in the same test; never
+loosen a Rust test to make it pass. Details: the `tests/golden/README.md` of each crate.
 
 ## Version
 
