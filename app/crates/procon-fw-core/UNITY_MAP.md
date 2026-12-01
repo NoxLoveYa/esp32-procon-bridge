@@ -1,12 +1,12 @@
 # Unity to Rust test map
 
-Every case of the C firmware's Unity suites (`firmware/test/**`, run by `pio test -e native`) next to the Rust test that
-ports it (docs/V2-DESIGN.md 3.12.1). A Rust test keeps the Unity name in snake case without the `test_` prefix, in the
+Every case of the C firmware's Unity suites (`firmware/test/**`, run by `pio test -e native`; the C firmware was removed in
+0.4.0 and its cases are frozen in `tests/unity_tests.txt`) next to the Rust test that ports it (docs/V2-DESIGN.md 3.12.1). A Rust test keeps the Unity name in snake case without the `test_` prefix, in the
 module named in the table. Asserted values are copied from the C test, never recomputed.
 
 Work packages fill the map in parts: WP2 (frame parser, in `procon-protocol`), WP5 (the four suites that follow it, plus
-the INFO suite that WP6 added), WP10 (pace, and the test `unity_map_complete` that reads every `RUN_TEST(name)` of
-`firmware/test/**/*.c` and fails on a name that has no row here). A row is `| `test_name` | `rust::path` |`.
+the INFO suite that WP6 added), WP10 (pace, and the test `unity_map_complete` that reads every case of `tests/unity_tests.txt` and fails on a name that
+has no row here). A row is `| `test_name` | `rust::path` |`.
 
 | Suite | Cases | Rust home | Package |
 |---|---|---|---|
@@ -142,7 +142,7 @@ Ported by WP2 (`procon-protocol`), same names.
 
 ## test_info.c (13)
 
-Added by WP6 with the INFO frame of the C firmware. INFO packing lives in `procon-protocol` (`info.rs`, WP2), so each case maps to the existing test there, plus the `procon-fw-core` test of the firmware identity where one fits. Two cases test the C build and have no Rust twin; the reason is in the row. `c_parity::info_pack_matches_encode_info` additionally runs `info_pack` (`info.c`) and `procon_protocol::info_payload` on 10,000 random inputs, valid and invalid, and compares the bytes and the refusals.
+Added by WP6 with the INFO frame of the C firmware. INFO packing lives in `procon-protocol` (`info.rs`, WP2), so each case maps to the existing test there, plus the `procon-fw-core` test of the firmware identity where one fits. Two cases test the C build and have no Rust twin; the reason is in the row. Until the C firmware was removed, `c_parity::info_pack_matches_encode_info` also ran `info_pack` (`info.c`) and `procon_protocol::info_payload` on 10,000 random inputs, valid and invalid, and compared the bytes and the refusals; the stored result is `tests/golden/c_parity_info.json`.
 
 | Unity test | Rust test |
 |---|---|
@@ -216,10 +216,10 @@ Ported by WP10 (`pace.rs`). The alignment simulation (`test_simulation_*`) is th
 
 ## Beyond the Unity suites (WP5)
 
-Tests of the modules WP5 added that have no Unity twin: `time`, `tunables`, `settings`, `identity`, `log` and `info` (in `procon-fw-core`), the extra cases of `rtcfg`, `report`, `spi_image`, `stats` and `watch`, the differential properties of `tests/c_parity` (10,000 cases each) and the replays of `tests/c_frozen.rs`.
+Tests of the modules WP5 added that have no Unity twin: `time`, `tunables`, `settings`, `identity`, `log` and `info` (in `procon-fw-core`), the extra cases of `rtcfg`, `report`, `spi_image`, `stats` and `watch`, and the replays of `tests/c_frozen.rs`, which hold what the differential properties of the removed `tests/c_parity` (10,000 cases each) compared against the C modules.
 
-WP10 adds three to `pace::tests`: `simulation_reproduces_the_documented_numbers` (the numbers of `firmware/README.md`, which `test_pace.c` only bounds), `the_equal_clock_boundaries_are_inclusive` and `extreme_inputs_wrap_like_c_and_never_panic`; and the pace kinds of `tests/c_parity` (`pace_functions_match`, `pace_backoff_walks_match`, `pace_align_walks_match`, `pace_boundary_inputs_match`).
+WP10 adds three to `pace::tests`: `simulation_reproduces_the_documented_numbers` (the numbers of `firmware/README.md`, which `test_pace.c` only bounds), `the_equal_clock_boundaries_are_inclusive` and `extreme_inputs_wrap_like_c_and_never_panic`; the pace kinds of the differential tests (`pace_functions_match`, `pace_backoff_walks_match`, `pace_align_walks_match`, `pace_boundary_inputs_match`) live on as the stored `tests/golden/c_parity_pace.json`.
 
 ## `unity_map_complete`
 
-`tests/unity_map.rs` reads every `RUN_TEST(name)` of `firmware/test/**/*.c` and fails when a name has no row under its suite's heading, when a row names a test that does not exist in the C suite, when a suite's row count differs from its `RUN_TEST` count, when a mapped Rust test is not a `fn` of the named module, or when a row without a Rust twin gives no reason. WP14 deletes the C tests and switches the test to the frozen list `tests/unity_tests.txt`.
+`tests/unity_map.rs` reads every case of the frozen list `tests/unity_tests.txt` (the `RUN_TEST(name)` lines of the deleted `firmware/test/**/*.c`, one `<suite file> <name>` per line) and fails when a name has no row under its suite's heading, when a row names a test that does not exist in the C suite, when a suite's row count differs from its case count, when a mapped Rust test is not a `fn` of the named module, or when a row without a Rust twin gives no reason.

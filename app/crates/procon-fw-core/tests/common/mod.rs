@@ -1,9 +1,10 @@
-//! Shared by `tests/c_parity` (C against Rust), `examples/freeze-c.rs` (writes the fixtures) and
-//! `tests/c_frozen.rs` (replays them without C).
+//! Shared by `tests/c_frozen.rs` (replays the C-output fixtures without C) and `tests/sim.rs`.
 //!
 //! A *case* is a [`Kind`] plus a list of input observations; evaluating it gives a list of output
-//! observations. [`rust_eval`] is the Rust side. The C side is `tests/c_parity/c_side.rs`. The fixtures
-//! store `(kind, input, C output)`, so the replay is exactly "Rust output equals what C gave".
+//! observations. [`rust_eval`] is the Rust side. The fixtures store `(kind, input, C output)`, so the
+//! replay is exactly "Rust output equals what C gave". The C side (the wrappers of the C firmware's
+//! modules, `tests/c_parity/` and `examples/freeze-c.rs`) was removed with the C firmware; it is in
+//! git history before the removal (`git show d7ca66d:app/crates/procon-fw-core/tests/c_parity/probe.c`).
 //!
 //! An observation is an integer or a byte string; in JSON, a number or a lower-case hex string.
 #![allow(dead_code)]

@@ -15,17 +15,15 @@
 ## Provenance
 
 Each file holds seeded inputs and the **output of the C firmware's own code**, compiled from `firmware/src`
-at commit `8950b84` (plus the INFO packing of firmware 0.3.0) and run through the wrappers in
-`tests/c_parity/probe.c`. They were written by
+at commit `8950b84` (plus the INFO packing of firmware 0.3.0) and run through C wrappers (`probe.c`). They
+were written by the `freeze-c` example, with inputs drawn by proptest's deterministic runner; a case where
+Rust and C disagreed would have stopped the tool. `docs/V2-DESIGN.md` 3.12.2 describes the harness.
 
-```text
-cargo run -p procon-fw-core --features c-parity --example freeze-c
-```
-
-(`--check` compares without writing). The inputs are drawn with proptest's deterministic runner from the
-strategies in `tests/common/strategies.rs`; a case where Rust and C disagreed would have stopped the tool.
-`docs/V2-DESIGN.md` 3.12.2 describes the harness. When the C firmware is deleted these files are the record
-of what its modules did; `tests/c_frozen.rs` replays them with no C compiler.
+The C firmware, the C wrappers (`tests/c_parity/`), the `freeze-c` example and the `c-parity` feature were
+removed with the C firmware (V2 work package 14). They are in git history: `d7ca66d` is the last commit that
+has them (`git show d7ca66d:app/crates/procon-fw-core/tests/c_parity/probe.c`). These files are now the record
+of what the C modules did; `tests/c_frozen.rs` replays them with no C compiler. The `c_sources` paths inside
+the files name the C sources at that commit.
 
 ## Format
 
