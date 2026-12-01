@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Firmware version is now 0.5.0 (standby behaviour). The firmware version now follows the app version: `version.mjs`
+  writes and checks `firmware/Cargo.toml` and `firmware/Cargo.lock` with the app files, so the app can tell an old
+  board from a new one.
 - Rust firmware: the ESP32 now shows up on the Switch only while the PC app runs with a controller connected. It
   used to page the bonded Switch at every boot and stream neutral input with the app closed, so the Switch showed a
   phantom controller. Now the PC counts as present while an INPUT frame arrived in the last 2 s (build tunable

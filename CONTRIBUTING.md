@@ -52,7 +52,7 @@ changes. Never edit or regenerate a fixture and never relax a Rust test to make 
 purpose, add a **new** fixture whose expected values you worked out by hand from the documented rule, replay it in a
 test and pin it in `golden_frozen.rs`. See the `tests/golden/README.md` of each crate.
 
-The app version is in five files; change it only with `node scripts/version.mjs set <version>` (see
+The app version is in five files, and the firmware version (`firmware/Cargo.toml` and its lock) follows it; change it only with `node scripts/version.mjs set <version>` (see
 [docs/RELEASE.md](docs/RELEASE.md)).
 
 ### Firmware (`firmware/`)

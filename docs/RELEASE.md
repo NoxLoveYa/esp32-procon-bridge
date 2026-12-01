@@ -60,7 +60,8 @@ src-tauri/firmware/
 
 1. **Pick the version** and write it everywhere. It lives in `app/package.json`, `app/package-lock.json`,
    `app/src-tauri/tauri.conf.json`, `app/Cargo.toml` (`[workspace.package]`) and the workspace crates' entries in
-   `app/Cargo.lock`. One script keeps them equal:
+   `app/Cargo.lock`, plus the firmware's: `firmware/Cargo.toml` and, in `firmware/Cargo.lock`, `procon-firmware` and
+   the app crates it uses by path. One script keeps them equal:
 
    ```powershell
    cd app
@@ -116,7 +117,7 @@ A local build is not byte-for-byte the CI build; only the CI build is released.
 | `lint` | Ubuntu | `ruff check tools --select E9,F` (syntax errors and unused or undefined names only) on `tools/` |
 | `docs-links` | Ubuntu | `python -I tools/check_md_links.py`: every relative link and `#anchor` in every `.md` file resolves |
 | `boards` | Ubuntu | validates `boards/` (`procon-boards check`), prints the build matrix of the boards CI builds, clippy and tests of `procon-boards` |
-| `app-version` | Ubuntu | `node scripts/version.mjs check`: one version in all five places |
+| `app-version` | Ubuntu | `node scripts/version.mjs check`: one version in all places (the app's five files and the firmware's manifest and lock) |
 | `app-rust` | Ubuntu, Windows | `cargo fmt --all --check`, clippy with `-D warnings` and `cargo test` for `procon-protocol`, `procon-fw-core`, `bridge-core`, `firmware-flash` (all with `--locked`), a `no_std` build of `procon-protocol` and `procon-fw-core` for `thumbv7em-none-eabihf` (Ubuntu), then the release-mode `imu_drift` and `no_alloc` tests. The `golden_frozen` tests of the three crates fail when a golden fixture is edited; `c_frozen` and `unity_map_complete` of `procon-fw-core` need no C compiler |
 | `app-frontend` | Ubuntu | `npm ci`, `typecheck`, `test`, `build` |
 | `firmware-rs-build` | Ubuntu, needs `boards` | the firmware, one run per board: the `unsafe` check, build, clippy, fmt, `images.sh` (the frozen `partitions.bin` hash, the image header, the size limits, the bootloader's IDF version), the debug-log build and images, the build-script checks, then prunes stale IDF builds before the cache is saved. Artifacts `firmware-<board>` and `firmware-<board>-debug-log`. About 30 minutes cold, a few warm. (The name is from when the Rust firmware lived in `firmware-rs/`.) |
@@ -155,8 +156,8 @@ installer's behaviour does not change.
 - The installer, a portable copy and a `tauri dev` run share the identifier, so they share settings, and only one
   of them should hold the controller and the COM port at a time. Release builds allow one running instance.
 - The firmware version shown in the app is the one in the bundled `manifest.json`
-  (the `version` of `firmware/Cargo.toml`, through `build.json`); it is independent of the app version. Bump it when the
-  firmware changes.
+  (the `version` of `firmware/Cargo.toml`, through `build.json`). It follows the app version: `version.mjs` writes
+  and checks it with the rest, so a release always carries a firmware that says which release it is from.
 - Dependabot opens weekly pull requests for Cargo and npm (`/app`), pip and the Actions used here. `espflash` is
   pinned (`=4.7.0`) on purpose and ignored by it.
 

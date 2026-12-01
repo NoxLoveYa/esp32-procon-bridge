@@ -244,7 +244,8 @@ loosen a Rust test to make it pass. Details: the `tests/golden/README.md` of eac
 ## Version
 
 The version is the same in `package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `Cargo.toml`
-(`[workspace.package]`) and the workspace crates' entries in `Cargo.lock`. One script reads or writes all of them:
+(`[workspace.package]`) and the workspace crates' entries in `Cargo.lock`; the firmware follows it (`../firmware/Cargo.toml`
+and its `Cargo.lock`). One script reads or writes all of them:
 
 ```powershell
 node scripts/version.mjs check                    # exit 1 and the list of mismatches (CI runs this)

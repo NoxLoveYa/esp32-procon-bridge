@@ -50,7 +50,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      # package.json, package-lock.json, tauri.conf.json, Cargo.toml and Cargo.lock must hold the same version.
+      # package.json, package-lock.json, tauri.conf.json, Cargo.toml and Cargo.lock, and the firmware's Cargo.toml
+      # and Cargo.lock, must hold the same version.
       - name: Check version
         working-directory: app
         run: node scripts/version.mjs check

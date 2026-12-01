@@ -5,7 +5,9 @@
 //
 // Files: package.json, package-lock.json (two places), Cargo.toml ([workspace.package]), src-tauri/tauri.conf.json,
 // and the workspace crates' entries in Cargo.lock. Every crate must take its version from the workspace
-// (`version.workspace = true`). No dependencies: it runs before `npm ci` in CI.
+// (`version.workspace = true`). The firmware (../firmware, its own Cargo workspace) follows the app version too:
+// its Cargo.toml [package] version, and in its Cargo.lock the procon-firmware entry and the entries of the app
+// crates it uses by path. No dependencies: it runs before `npm ci` in CI.
 import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,6 +39,9 @@ function manifestName(rel) {
 
 // --- readers: each returns [label, version | null] -------------------------------------------------------------
 const WORKSPACE_VERSION = /(\[workspace\.package\][^[]*?^version\s*=\s*")([^"]+)(")/ms;
+const FW_MANIFEST = "../firmware/Cargo.toml";
+const FW_LOCK = "../firmware/Cargo.lock";
+const FW_VERSION = /(\[package\][^[]*?^version\s*=\s*")([^"]+)(")/ms;
 
 function readAll() {
   const found = [];
@@ -51,7 +56,21 @@ function readAll() {
   for (const { name } of workspaceCrates()) {
     found.push([`Cargo.lock ${name}`, lockVersion(cargoLock, name)]);
   }
+  found.push(["firmware/Cargo.toml [package]", read(FW_MANIFEST).match(FW_VERSION)?.[2] ?? null]);
+  const fwLock = read(FW_LOCK);
+  for (const name of firmwareLockCrates(fwLock)) {
+    found.push([`firmware/Cargo.lock ${name}`, lockVersion(fwLock, name)]);
+  }
   return found;
+}
+
+/** The firmware's own crate and the app crates its lock names (it uses some by path): all hold the app version. */
+function firmwareLockCrates(fwLock) {
+  const names = [manifestName(FW_MANIFEST)];
+  for (const { name } of workspaceCrates()) {
+    if (lockVersion(fwLock, name) !== null) names.push(name);
+  }
+  return names;
 }
 
 function lockVersion(text, name) {
@@ -118,6 +137,12 @@ function set(version) {
     );
   }
   write("Cargo.lock", cargoLock);
+  write(FW_MANIFEST, read(FW_MANIFEST).replace(FW_VERSION, `$1${version}$3`));
+  let fwLock = read(FW_LOCK);
+  for (const name of firmwareLockCrates(fwLock)) {
+    fwLock = fwLock.replace(new RegExp(`(^name = "${escapeRe(name)}"\\nversion = ")[^"]+(")`, "m"), `$1${version}$2`);
+  }
+  write(FW_LOCK, fwLock);
   return check();
 }
 

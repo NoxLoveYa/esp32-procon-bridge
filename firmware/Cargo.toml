@@ -1,6 +1,6 @@
 [package]
 name = "procon-firmware"
-version = "0.4.0"            # firmware version; INFO and the boot LOG use it
+version = "0.5.0"            # firmware version; INFO and the boot LOG use it
 edition = "2021"
 license = "GPL-3.0-only"
 publish = false
