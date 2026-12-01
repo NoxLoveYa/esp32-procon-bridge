@@ -1,12 +1,12 @@
-//! Replays the traces of `tests/golden/imu.json` (generated from `pc/convert.py` by
-//! `app/tools/golden/gen_convert.py`) through `Converter` and compares every 45-byte INPUT payload with
+//! Replays the traces of `tests/golden/imu.json` (a frozen fixture generated from the Python reference's
+//! `convert.py` at commit `8950b84`, see `tests/golden/README.md`) through `Converter` and compares every 45-byte INPUT payload with
 //! Python's: the pad clock, the resampler window, the repeat filter and the stall logic must agree to
 //! the byte. With a deadzone above 0 the two stick values may differ by one count (`hypot`); every other
 //! byte is exact.
 //!
 //! Two kinds of trace: `events` (arrival time and report bytes of every update, and the payload
 //! requested at a time) and `ramp` (a pad-clock drift stream the test regenerates from its parameters,
-//! with Python's payload at checkpoints; see `ramp_trace` in the generator for the formula).
+//! with Python's payload at checkpoints; the parameters are stored in the file).
 
 use std::collections::BTreeMap;
 

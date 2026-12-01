@@ -1,6 +1,6 @@
-//! Byte-exact checks against `tests/golden/protocol.json`, generated from `pc/protocol.py` by
-//! `app/tools/golden/gen_protocol.py`. A Python behaviour change without regenerated goldens fails
-//! the `golden-drift` CI job; a Rust change that disagrees fails here.
+//! Byte-exact checks against the frozen fixture `tests/golden/protocol.json`; what it pins and how a
+//! deliberate change adds a new fixture is in `tests/golden/README.md`. A Rust change that disagrees
+//! fails here.
 
 use std::collections::BTreeMap;
 

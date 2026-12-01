@@ -1,6 +1,6 @@
-//! Byte-exact checks against `tests/golden/convert.json`, generated from `pc/parsers.py` and
-//! `pc/convert.py` by `app/tools/golden/gen_convert.py`. Everything is exact except sticks with a
-//! deadzone above 0, which may differ by one count: Python's `math.hypot` is not the C `hypot`.
+//! Byte-exact checks against `tests/golden/convert.json`, a frozen fixture generated from the Python reference
+//! (`parsers.py`, `convert.py`) at commit `8950b84`; see `tests/golden/README.md`. Everything is exact except sticks
+//! with a deadzone above 0, which may differ by one count: Python's `math.hypot` is not the C `hypot`.
 
 use bridge_core::convert::{map_buttons, stick_to_switch, Layout, AXIS_F};
 use bridge_core::imu::{

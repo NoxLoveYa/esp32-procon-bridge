@@ -1,5 +1,5 @@
-//! Exact checks against `tests/golden/stats.json`, generated from `pc/latency.py` by
-//! `app/tools/golden/gen_stats.py`: summaries to the bit, report lines and summaries to the character.
+//! Exact checks against `tests/golden/stats.json`, a frozen fixture generated from the Python reference's
+//! `latency.py` at commit `8950b84`: summaries to the bit, report lines and summaries to the character.
 
 use bridge_core::stats::{
     estimate_ms, format_gap, format_line, format_summary, header, summarize, LatencyStats, Window,

@@ -1,5 +1,5 @@
-//! Exact checks against `tests/golden/rumble.json`, generated from `pc/convert.py` by
-//! `app/tools/golden/gen_convert.py`: every amplitude to the bit, then the motor values.
+//! Exact checks against `tests/golden/rumble.json`, a frozen fixture generated from the Python reference's
+//! `convert.py` at commit `8950b84`: every amplitude to the bit, then the motor values.
 
 use bridge_core::rumble::{amp_from_code, decode_actuator, decode_rumble, rumble_to_motors};
 use serde::Deserialize;
