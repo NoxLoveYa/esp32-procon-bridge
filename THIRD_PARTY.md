@@ -59,7 +59,7 @@ project's own crates; the others are MIT, Apache-2.0, Zlib, ISC, BSD-3-Clause or
 | [ldproxy](https://github.com/esp-rs/embuild) 0.3.5 | MIT OR Apache-2.0 | Linker proxy of the esp-idf-sys builds |
 | [espup](https://github.com/esp-rs/espup) 0.19.0 and the esp Rust toolchain 1.100.0.0 ([esp-rs/rust-build](https://github.com/esp-rs/rust-build)) | MIT OR Apache-2.0 (espup); Rust and its LLVM fork under their own licenses (MIT OR Apache-2.0, Apache-2.0 with LLVM exceptions) | Xtensa `rustc` and its installer: build tools, not linked into the image |
 | Xtensa GCC `xtensa-esp-elf` 14.2.0 (installed by esp-idf-sys) | GPL-3.0-or-later with the GCC runtime library exception | Cross compiler of the IDF's C code: a build tool |
-| [critical-section](https://crates.io/crates/critical-section) 1.2 (through esp-idf-hal) | MIT OR Apache-2.0 | Critical sections |
+| [critical-section](https://crates.io/crates/critical-section) 1.2 (implemented in `firmware-rs/src/platform/espidf/critical.rs`) | MIT OR Apache-2.0 | Critical sections |
 
 ### Desktop app (`app/`)
 

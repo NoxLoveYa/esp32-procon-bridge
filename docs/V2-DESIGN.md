@@ -303,8 +303,8 @@ this costs nothing. It makes the core usable by an embassy-based Pico W port.
 Dependencies:
 
 - `procon-protocol` (no default features)
-- `critical-section 1.2` (portable critical sections; esp-idf-hal implements it; host tests use the `std`
-  implementation)
+- `critical-section 1.2` (portable critical sections; the firmware implements it itself with an IDF spinlock in
+  `critical.rs`; host tests use the `std` implementation)
 - `cc 1.12` as a build-dependency only under the `c-parity` feature (3.12.2)
 
 ### 3.3 The C shim component (decided)
@@ -370,7 +370,7 @@ bindings_module = "shim"
 | `espup` | `0.19.0` (2026-10-27) | Installs the esp toolchain: `espup install --targets esp32 --toolchain-version 1.100.0.0 --std` |
 | `ldproxy` | `0.3.5` (2026-07-16) | Linker proxy for esp-idf-sys builds: `cargo install ldproxy --version 0.3.5 --locked` |
 | `esp-idf-sys` | `0.39.0` (2026-11-23) | Raw bindings, IDF build (native builder). Supports IDF 5.5.x since 0.37.0 |
-| `esp-idf-hal` | `0.48.0` (2026-11-23) | UART, GPIO, thread spawn config, task notification, `critical-section` implementation |
+| `esp-idf-hal` | `0.48.0` (2026-11-23) | UART, GPIO, thread spawn config, task notification (its `critical-section` feature is not used, see K6) |
 | `esp-idf-svc` | `0.54.2` (2026-11-26) | NVS (`EspNvs`), `esp_timer` service, logger (debug build). Not its Bluetooth wrappers |
 | `embuild` | `0.33.7` (2026-10-20) | `build.rs`: `embuild::espidf::sysenv::output()` |
 | `espflash` / `cargo-espflash` | `4.7.0` (2026-10-29) | `save-image` and `partition-table` in CI; library in the app (same version as today) |
@@ -434,7 +434,8 @@ debug-log = ["procon-fw-core/debug-cmds"]   # trace via LOG frames + debug comma
 procon-fw-core = { path = "../app/crates/procon-fw-core" }
 procon-protocol = { path = "../app/crates/procon-protocol", default-features = false }
 esp-idf-sys = { version = "=0.39.0", features = ["binstart"] }
-esp-idf-hal = { version = "=0.48.0", features = ["critical-section"] }
+esp-idf-hal = { version = "=0.48.0" }   # no "critical-section" feature: the firmware has its own (critical.rs, K6)
+critical-section = "1.2"
 esp-idf-svc = { version = "=0.54.2", default-features = false, features = ["std", "alloc", "nvs"] } # exact feature names: to verify in WP9
 
 [build-dependencies]
@@ -551,9 +552,11 @@ allocated once at boot. The send task calls `timer.after(Duration::from_micros(w
 - `volatile` flags → `AtomicBool`/`AtomicU32` with `Relaxed` or `Acquire`/`Release` where C relied on ordering
   (closing before disconnect).
 - The three `portMUX` spinlocks (input, stats, pace) → one `critical_section::Mutex<RefCell<..>>` each (the
-  esp-idf-hal `critical-section` implementation is one global FreeRTOS recursive mutex, not a spinlock: a task
-  that finds it taken blocks and is rescheduled, so it must never be used from an ISR; every section is under 64
-  bytes of copy).
+  `critical-section` implementation is the firmware's own, `src/platform/espidf/critical.rs`: one IDF spinlock
+  critical section, `xPortEnterCriticalTimeout` / `vPortExitCritical`, interrupts masked, the C firmware's
+  `portENTER_CRITICAL`. esp-idf-hal's own implementation is one global FreeRTOS recursive mutex; it cost about
+  100 us per report in the WP16 hardware run (K6) and is not used. Every section is under 64 bytes of copy and
+  calls no stack, NVS or UART function).
 - `s_pro_mutex` (FreeRTOS mutex) → `std::sync::Mutex<ProState>` (pthread mutex = FreeRTOS mutex with priority
   inheritance), never held across `esp_bt_hid_device_send_report` (as C).
 - Manager request flags → the same atomics, not a queue (D8: same coalescing semantics).
@@ -1499,7 +1502,7 @@ The no_std proof needs `rustup target add thumbv7em-none-eabihf` in `app-rust` (
 | K3 | **Private struct layouts** in the shim move with IDF | Low (pinned 5.5.3) / high | C shim compiled against the exact headers (D3); IDF upgrades are separate hardware-tested changes; WP9 builds the shim with `-Werror` |
 | K4 | **Binary size** | Low / medium | Budget 3.10, CI size gate, `opt-level = "s"`, fat LTO, svc with minimal features |
 | K5 | **NVS / pairing compatibility** | Low / high | 3.8; H02 and H23 are must-pass; rollback image bundled until WP14 |
-| K6 | **Timing differences** (Rust code, single global critical section: esp-idf-hal's is a global FreeRTOS recursive mutex, not a spinlock; tasks only, never an ISR) | Medium / medium | Sim S03, differential tests, H06/H16 against the same-session C baseline; `opt-level = 3` per package if needed; per-structure spinlocks via `esp_idf_hal::task::CriticalSection` if the global lock shows up in the wait figures |
+| K6 | **Timing differences** (Rust code; the single global critical section: esp-idf-hal's is a global FreeRTOS recursive mutex and it did show up in the wait figures on hardware, about 100 us per report, WP16) | Medium / medium (happened, fixed) | Fixed: the firmware uses an IDF spinlock critical section (`firmware-rs/src/platform/espidf/critical.rs`, the C firmware's `portENTER_CRITICAL`; `esp-idf-hal` without its `critical-section` feature), H06 wait 0.136 ms against 0.132 on C. Sim S03, differential tests, H06/H16 against the same-session C baseline; `opt-level = 3` per package was tried and not kept |
 | K7 | **Bootloader / image header mismatch** (espflash `save-image` vs IDF) | Low / high | 3.5.6 header-byte and partition sha checks; H01 |
 | K8 | **esp toolchain / esp-idf-sys build fragility on Windows** | High on Windows / low | Build in CI and WSL; documented short target dir |
 | K9 | **The hardware session is long** (~3 h) and needs the user | Certain / medium | One session, ordered checklist, debug and normal images pre-built as artifacts, WP14 branch ready |

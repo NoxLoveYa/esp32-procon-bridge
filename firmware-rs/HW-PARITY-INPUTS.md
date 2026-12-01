@@ -71,8 +71,9 @@ Pass: accepted 124-126/s, refused 0, effective gap 6, sniff interval 0 after `ha
 avg and PING RTT mean within 10 % of the C figures or better.
 
 K6 is the one the design names as the likely timing difference: every shared structure of the bridge sits behind the
-**one global lock** of esp-idf-hal's `critical-section`: a FreeRTOS recursive mutex (a task that wants it while
-the other core holds it blocks and is rescheduled; it is not a spinlock and must never be taken from an ISR).
+**one global lock**, the `critical-section` of `platform/espidf/critical.rs`: an IDF spinlock with interrupts masked
+(the C firmware's `portENTER_CRITICAL`; a section must never block and only copies). esp-idf-hal's own implementation,
+a recursive FreeRTOS mutex, was measured in WP16 and cost about 100 us of wait per report (PARITY.md section 11), so it is not used.
 Longest holder: the 48-byte report build. Watch:
 
 - **wait avg / max** (offsets 6, 8) and **enqueue avg / max** (10, 12): the first moves if the send task waits for a

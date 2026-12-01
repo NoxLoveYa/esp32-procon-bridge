@@ -276,7 +276,7 @@ The priorities and the core are tunables (`PROCON_SEND_TASK_PRIO`, `PROCON_RX_TA
 
 `link_rx`, `bt_send` and every Bluedroid callback allocate nothing, format nothing per report, and hold no lock
 across a stack call: the buffers are static or on the stack, LOG is written on state changes only, and the bridge's
-shared state is behind the global `critical-section` of esp-idf-hal (copies of at most 48 bytes). The debug build
+shared state is behind the global `critical-section` of `platform/espidf/critical.rs` (an IDF spinlock with interrupts masked; copies of at most 48 bytes). The debug build
 checks it: a counting global allocator reports allocations on those tasks (`hot allocs:`), and the stack high-water
 of every task is logged 10 s into streaming and every 60 s after (`stack hw:`).
 
