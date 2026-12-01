@@ -1,15 +1,33 @@
 [package]
 name = "procon-protocol"
-description = "Serial framing for the PC <-> ESP32 link (docs/PROTOCOL.md): frames, CRC-8, decoder, CONFIG key table. No I/O."
+description = "Serial framing for the PC <-> ESP32 link (docs/PROTOCOL.md): frames, CRC-8, PC decoder, firmware parser, INFO, CONFIG key table. no_std, no I/O."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# `std` (default) adds `encode_frame_vec` and `std::error::Error`. The firmware depends on this crate
+# with `default-features = false`.
+default = ["std"]
+std = ["serde/std", "thiserror/std"]
+
+# serde and thiserror are not inherited from the workspace: a workspace dependency cannot switch off
+# default features, and the no_std build needs them off.
 [dependencies]
-serde = { workspace = true }
-thiserror = { workspace = true }
+serde = { version = "1", default-features = false, features = ["derive"] }
+thiserror = { version = "2", default-features = false }
+
+# These integration tests build frames with `encode_frame_vec`.
+[[test]]
+name = "golden"
+required-features = ["std"]
+
+[[test]]
+name = "cross_direction"
+required-features = ["std"]
 
 [dev-dependencies]
 proptest = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
+sha2 = { workspace = true }

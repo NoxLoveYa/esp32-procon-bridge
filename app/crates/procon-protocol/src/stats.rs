@@ -44,6 +44,44 @@ impl Stats {
     pub fn backed_off(&self) -> bool {
         self.eff_gap_ms != self.gap_ms
     }
+
+    /// The 26-byte STATS payload: 13 fields, u16 little-endian, in PROTOCOL.md order. The inverse of
+    /// [`parse_stats`]. The firmware fills the fields with [`sat_u16`] from its 32-bit counters.
+    pub const fn to_bytes(&self) -> [u8; STATS_LEN] {
+        let fields = [
+            self.accepted,
+            self.refused,
+            self.inputs,
+            self.wait_avg_us,
+            self.wait_max_us,
+            self.enq_avg_us,
+            self.enq_max_us,
+            self.sniff_slots,
+            self.gap_ms,
+            self.mode,
+            self.gyro,
+            self.allow_sniff,
+            self.eff_gap_ms,
+        ];
+        let mut out = [0u8; STATS_LEN];
+        let mut i = 0;
+        while i < fields.len() {
+            let le = fields[i].to_le_bytes();
+            out[i * 2] = le[0];
+            out[i * 2 + 1] = le[1];
+            i += 1;
+        }
+        out
+    }
+}
+
+/// Saturate a counter to the u16 a STATS field holds (`0xFFFF` for anything larger).
+pub const fn sat_u16(v: u64) -> u16 {
+    if v > 0xFFFF {
+        0xFFFF
+    } else {
+        v as u16
+    }
 }
 
 /// STATUS payload -> `(state, player LED byte)`. Extra bytes are ignored.

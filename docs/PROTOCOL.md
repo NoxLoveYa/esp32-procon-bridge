@@ -1,7 +1,22 @@
 # Bridge serial protocol (PC <-> ESP32)
 
-Fixed contract between `pc/` (Python bridge app) and `firmware/` (ESP32 Pro Controller emulator).
+Fixed contract between `app/` (the PC side, crate `procon-protocol`) and `firmware/` (ESP32 Pro Controller emulator).
 Neither side changes it alone: a change to this file must update both halves (and their tests) in the same pull request.
+
+## Revision history
+
+| Revision | Firmware | Change |
+|---|---|---|
+| 1 | 0.2.0 and earlier | INPUT, COMMAND 0x01 and 0x02, PING, CONFIG, RUMBLE, STATUS, LOG, STATS, PONG |
+| 2 | 0.3.0 | COMMAND 0x03 (request INFO) and the INFO frame 0x25, which reports board, version and implementation |
+
+Compatibility rules:
+
+- **INFO is optional for a firmware; a PC must work without it.** A firmware of revision 1 never sends INFO and logs
+  `command: unknown 0x03` when it gets COMMAND 0x03. A PC that sends COMMAND 0x03 and sees no INFO treats the firmware
+  as revision 1.
+- A PC ignores frame types it does not know, so a new frame type never breaks an older PC.
+- Fields of a frame are only appended in later revisions. A PC reads the fields it knows and ignores trailing bytes.
 
 ## Link
 
@@ -64,6 +79,7 @@ When the Bluetooth link drops, the firmware restarts or it forgets the host, the
 |---|---|
 | 0x01 | Forget the stored Switch and enter pairing (discoverable) mode |
 | 0x02 | Request a STATUS frame now |
+| 0x03 | Send an INFO frame now (revision 2). Frame: `A5 5A 11 01 03 D5` |
 
 ### 0x12 PING (len = 4)
 
@@ -123,3 +139,41 @@ Sent once per second while STATUS is 3 or 4. Every field is u16 little-endian an
 ### 0x24 PONG (len = 8)
 
 The 4-byte PING token, then the ESP32's `esp_timer_get_time()` in us as u32 LE.
+
+### 0x25 INFO (len = 20 + n + m, revision 2)
+
+Which firmware is on the other end. Sent once at boot (after the neutral RUMBLE, before the boot LOG lines) and on every
+COMMAND 0x03. `n` is the board id length (byte 18), `m` the build tag length (byte 19 + n).
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | INFO layout version, 1 |
+| 1 | 1 | Implementation: 1 = C firmware, 2 = Rust firmware |
+| 2 | 3 | Firmware version: major, minor, patch |
+| 5 | 1 | Build flags: bit 0 debug build, bit 1 built from a dirty tree; other bits 0 |
+| 6 | 2 | Capabilities, u16 LE: bit 0 Classic HID device (always 1), bit 1 debug commands 0x70..0x77, bit 2 status LED; other bits 0 |
+| 8 | 1 | Protocol revision implemented: 2 |
+| 9 | 1 | Chip: 0 = ESP32 (classic); other values are reserved for future families |
+| 10 | 2 | Chip revision, u16 LE, major × 100 + minor (v3.1 = 301), from `esp_chip_info` |
+| 12 | 6 | Bluetooth address, most significant byte first (as in the `bd addr` LOG line) |
+| 18 | 1 | Board id length n, 1..32 |
+| 19 | n | Board id, ASCII `[a-z0-9-]`, equal to the `boards/<id>` folder name |
+| 19 + n | 1 | Build tag length m, 0..32 |
+| 20 + n | m | Build tag, printable ASCII (git short sha, optional `-dirty`) |
+
+Strings are not NUL-terminated. Later revisions only append fields: a PC reads the fields it knows, ignores trailing
+bytes, and rejects an INFO shorter than `20 + n + m`.
+
+Example, Rust firmware 0.4.0, board `esp32-devkit`, chip revision v3.1, Bluetooth address `7C:BB:8A:13:D7:21`, build tag `8950b84`:
+
+```
+A5 5A 25 27 01 02 00 04 00 00 01 00 02 00 2D 01 7C BB 8A 13 D7 21 0C 65 73 70 33 32 2D 64 65 76 6B 69 74 07 38 39 35 30 62 38 34 7A
+```
+
+Example, C firmware 0.3.0, same board and address, no build tag:
+
+```
+A5 5A 25 20 01 01 00 03 00 00 01 00 02 00 2D 01 7C BB 8A 13 D7 21 0C 65 73 70 33 32 2D 64 65 76 6B 69 74 00 C6
+```
+
+Both frames are test vectors in `procon-protocol` (`info::tests`) and in the C firmware's Unity test.

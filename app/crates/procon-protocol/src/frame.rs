@@ -30,9 +30,10 @@ pub fn encode_frame(ftype: u8, payload: &[u8], out: &mut [u8]) -> Result<usize, 
     Ok(total)
 }
 
-/// Allocating form of [`encode_frame`], for tests and tools (not the hot path).
-pub fn encode_frame_vec(ftype: u8, payload: &[u8]) -> Result<Vec<u8>, ProtocolError> {
-    let mut out = vec![0u8; FRAME_OVERHEAD + payload.len()];
+/// Allocating form of [`encode_frame`], for tests and tools (not the hot path). `std` feature only.
+#[cfg(feature = "std")]
+pub fn encode_frame_vec(ftype: u8, payload: &[u8]) -> Result<std::vec::Vec<u8>, ProtocolError> {
+    let mut out = std::vec![0u8; FRAME_OVERHEAD + payload.len()];
     let n = encode_frame(ftype, payload, &mut out)?;
     out.truncate(n);
     Ok(out)
@@ -95,7 +96,7 @@ pub fn encode_config(key: u8, value: u16) -> [u8; CONFIG_FRAME_LEN] {
     f
 }
 
-/// COMMAND frame (`CMD_PAIR`, `CMD_STATUS`).
+/// COMMAND frame (`CMD_PAIR`, `CMD_STATUS`, `CMD_INFO`).
 pub fn encode_command(command: u8) -> [u8; COMMAND_FRAME_LEN] {
     let mut f = [0u8; COMMAND_FRAME_LEN];
     f[..2].copy_from_slice(&SYNC);

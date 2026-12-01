@@ -19,7 +19,7 @@ pub enum Applies {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct ConfigKeyDef {
     pub id: u8,
-    /// Name used in `Settings.esp` and `--set name=value` (`pc/protocol.py` `CONFIG_KEYS`).
+    /// Name used in `Settings.esp` and `--set name=value` (the key table of `docs/PROTOCOL.md`).
     pub name: &'static str,
     pub min: u16,
     pub max: u16,

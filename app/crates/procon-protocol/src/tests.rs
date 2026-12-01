@@ -1,7 +1,8 @@
-//! Ports of `pc/tests/test_protocol.py` (19 tests, same names in snake_case), plus decoder
-//! robustness and key-table tests.
+//! Ports of the 19 protocol tests of the removed Python bridge (same names in snake_case), plus
+//! decoder robustness and key-table tests.
 
 use proptest::prelude::*;
+use std::vec::Vec;
 
 use crate::*;
 
@@ -21,7 +22,7 @@ fn range_bytes(n: u8) -> Vec<u8> {
     (0..n).collect()
 }
 
-// ------------------------------------------------------------------ test_protocol.py
+// ------------------------------------------------------------------ ported Python tests
 
 #[test]
 fn crc8_check_value() {
@@ -461,9 +462,80 @@ fn config_table_serializes_for_the_ui() {
     assert_eq!(v["applies"], "next-connection");
 }
 
+// ------------------------------------------------------------------ revision 2 and firmware side
+
+#[test]
+fn stats_to_bytes_packs_the_documented_order_little_endian() {
+    let values = [
+        250u16, 3, 251, 310, 1200, 2100, 4100, 18, 8, 1, 2, 1, 0x1234,
+    ];
+    let s = parse_stats(&stats_bytes(&values)).unwrap();
+    assert_eq!(s.to_bytes()[..], stats_bytes(&values)[..]);
+    assert_eq!(s.to_bytes().len(), STATS_LEN);
+    assert_eq!(s.to_bytes()[24..], [0x34, 0x12]); // effective gap, offset 24
+    assert_eq!(Stats::default().to_bytes(), [0; STATS_LEN]);
+    let all = Stats {
+        accepted: 0xFFFF,
+        eff_gap_ms: 0xFFFF,
+        ..Stats::default()
+    };
+    assert_eq!(all.to_bytes()[..2], [0xFF, 0xFF]);
+    assert_eq!(all.to_bytes()[24..], [0xFF, 0xFF]);
+}
+
+#[test]
+fn sat_u16_saturates_counters() {
+    assert_eq!(sat_u16(0), 0);
+    assert_eq!(sat_u16(65_535), 65_535);
+    assert_eq!(sat_u16(65_536), 65_535);
+    assert_eq!(sat_u16(u64::MAX), 65_535);
+}
+
+#[test]
+fn revision_2_constants() {
+    assert_eq!((T_INFO, CMD_INFO, PROTOCOL_REVISION), (0x25, 0x03, 2));
+    assert_eq!(
+        encode_command(CMD_INFO),
+        [0xA5, 0x5A, 0x11, 0x01, 0x03, 0xD5]
+    );
+    // The firmware accepts COMMAND 0x03 like any other command value (the parser does not look at it).
+    let mut p = EspParser::new();
+    let mut got = Vec::new();
+    p.feed(&encode_command(CMD_INFO), 0, |t, d| {
+        got.push((t, d.to_vec()))
+    });
+    assert_eq!(got, [(T_COMMAND, std::vec![CMD_INFO])]);
+}
+
+#[test]
+fn expected_len_is_the_pc_to_esp_table() {
+    assert_eq!(expected_len(T_INPUT), Some(45));
+    assert_eq!(expected_len(T_COMMAND), Some(1));
+    assert_eq!(expected_len(T_PING), Some(4));
+    assert_eq!(expected_len(T_CONFIG), Some(3));
+    for t in [
+        T_RUMBLE, T_STATUS, T_LOG, T_STATS, T_PONG, T_INFO, 0x00, 0x30, 0xFF,
+    ] {
+        assert_eq!(expected_len(t), None, "type {t:#04x}");
+    }
+}
+
 // ------------------------------------------------------------------ property tests
 
 proptest! {
+    #[test]
+    fn stats_round_trip_through_bytes(fields in proptest::array::uniform13(any::<u16>())) {
+        let bytes = stats_bytes(&fields);
+        let s = parse_stats(&bytes).unwrap();
+        prop_assert_eq!(&s.to_bytes()[..], &bytes[..]);
+        prop_assert_eq!(parse_stats(&s.to_bytes()).unwrap(), s);
+    }
+
+    #[test]
+    fn sat_u16_is_min_with_the_u16_range(v in any::<u64>()) {
+        prop_assert_eq!(u64::from(sat_u16(v)), v.min(0xFFFF));
+    }
+
     #[test]
     fn crc_table_matches_bitwise_for_any_input(data in proptest::collection::vec(any::<u8>(), 0..300), init in any::<u8>()) {
         prop_assert_eq!(crc8_update(init, &data), bitwise_crc8(&data, init));

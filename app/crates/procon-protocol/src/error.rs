@@ -2,7 +2,7 @@
 
 use thiserror::Error;
 
-/// Encoding or parsing failure. Python raises `ValueError`/`IndexError` in the same places.
+/// Encoding or parsing failure.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ProtocolError {
     /// A frame payload is limited to 255 bytes.
@@ -25,4 +25,7 @@ pub enum ProtocolError {
         need: usize,
         got: usize,
     },
+    /// An INFO value outside what `docs/PROTOCOL.md` allows (board id, build tag, reserved bits).
+    #[error("INFO: {0}")]
+    BadInfo(&'static str),
 }

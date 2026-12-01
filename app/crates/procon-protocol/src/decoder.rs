@@ -1,4 +1,4 @@
-//! Byte-stream decoder: port of `pc/protocol.py` `FrameDecoder`.
+//! Byte-stream decoder for the ESP32 -> PC direction (the firmware side is `esp_parser`).
 //!
 //! Resyncs on the sync bytes, drops bad-CRC frames, keeps a lone trailing `A5` across feeds, drops a
 //! partial frame that sits for 50 ms, and skips a bogus header that claims a long payload when a good
