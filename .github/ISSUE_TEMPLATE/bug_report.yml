@@ -12,7 +12,7 @@ body:
     attributes:
       label: Which part?
       options:
-        - PC app (pc/)
+        - PC app (app/)
         - Firmware (firmware/)
         - Pairing with the console
         - Documentation
@@ -30,9 +30,9 @@ body:
     id: steps
     attributes:
       label: Steps to reproduce
-      description: Exact commands, in order.
+      description: Exact clicks or commands, in order.
       placeholder: |
-        1. python pc/bridge.py --port COM5 --pair
+        1. Open the app, pick COM5, press Pair
         2. ...
     validations:
       required: true
@@ -47,12 +47,12 @@ body:
     id: env
     attributes:
       label: Environment
-      description: OS, Python version, ESP32 board and USB-UART chip, controller and its VID:PID (from `python pc/bridge.py --list`), console model and system version.
+      description: OS, app version, ESP32 board and USB-UART chip, controller and its VID:PID (from the app's Devices list or `cargo run -p bridge-core --example headless -- --list`), console model and system version.
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
       label: Output / logs
-      description: The bridge output including `[esp32]` lines, and the `--list` output if it is about the controller. Remove anything personal.
+      description: The app's log (or the `headless` output) including `[esp32]` lines, and the device list if it is about the controller. Remove anything personal.
       render: text

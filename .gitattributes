@@ -3,10 +3,13 @@
 # Sources, docs and config always use LF, also on Windows checkouts.
 *.md   text eol=lf
 *.py   text eol=lf
+*.sh   text eol=lf
 *.c    text eol=lf
 *.h    text eol=lf
 *.ini  text eol=lf
 *.csv  text eol=lf
+*.json text eol=lf
+*.toml text eol=lf
 *.txt  text eol=lf
 *.yml  text eol=lf
 *.yaml text eol=lf

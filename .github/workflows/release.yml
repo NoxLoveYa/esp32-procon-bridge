@@ -28,14 +28,31 @@ jobs:
       - name: Build firmware
         working-directory: firmware
         run: pio run -e esp32dev
+      # build.json says what the three images are (same step as the firmware-build job of ci.yml), so `stage`
+      # (cargo run -p firmware-flash --example stage) can bundle them.
+      - name: Describe the build
+        working-directory: firmware/.pio/build/esp32dev
+        run: |
+          version="$(sed -n 's/^#define FW_VERSION "\(.*\)"/\1/p' "$GITHUB_WORKSPACE/firmware/src/main.c")"
+          test -n "$version"
+          jq -n \
+            --arg version "$version" \
+            --arg git "$(git rev-parse --short HEAD)" \
+            --argjson boot "$(stat -c %s bootloader.bin)" \
+            --argjson parts "$(stat -c %s partitions.bin)" \
+            --argjson app "$(stat -c %s firmware.bin)" \
+            '{board: "esp32-devkit", version: $version, git: $git, impl: "c", protocol: 2,
+              sizes: {"bootloader.bin": $boot, "partitions.bin": $parts, "firmware.bin": $app}}' > build.json
+          cat build.json
       - name: Upload firmware images
         uses: actions/upload-artifact@v7
         with:
-          name: esp32dev-firmware
+          name: firmware-esp32-devkit-c
           path: |
             firmware/.pio/build/esp32dev/firmware.bin
             firmware/.pio/build/esp32dev/bootloader.bin
             firmware/.pio/build/esp32dev/partitions.bin
+            firmware/.pio/build/esp32dev/build.json
           if-no-files-found: error
 
   windows:
@@ -57,15 +74,16 @@ jobs:
         run: node scripts/version.mjs check --tag "$env:GITHUB_REF_NAME"
       - uses: actions/download-artifact@v8
         with:
-          name: esp32dev-firmware
-          path: firmware-artifact
+          pattern: firmware-*-c
+          path: firmware-artifacts
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: app
+      # `stage` reads every firmware-<board>-c/build.json, copies the images to src-tauri/firmware/<board>/, writes
+      # manifest.json (schema 2) and verifies the bundle. build.rs embeds what the manifest lists.
       - name: Stage firmware
-        shell: pwsh
-        run: ./scripts/stage-firmware.ps1 -From ../firmware-artifact
+        run: cargo run --locked -p firmware-flash --example stage -- --from ../firmware-artifacts --to src-tauri/firmware
       - name: Install
         run: npm ci
       - name: Build app and installer
@@ -82,9 +100,10 @@ jobs:
           if ($installer.Count -ne 1) { throw "expected one NSIS installer, found $($installer.Count)" }
           Copy-Item $installer.FullName "$out/Procon-Bridge_${version}_x64-setup.exe"
           Copy-Item "target/release/bundle/portable/Procon-Bridge-$version-portable.zip" $out
-          # The firmware images the app embeds, for "Flash from file" or esptool, with their manifest.
+          # The firmware bundle the app embeds, for "Flash from file" or esptool: manifest.json and one folder of
+          # images per board.
           $fw = New-Item -ItemType Directory -Force -Path "$out/firmware-staging"
-          Copy-Item src-tauri/firmware/bootloader.bin, src-tauri/firmware/partitions.bin, src-tauri/firmware/firmware.bin, src-tauri/firmware/manifest.json $fw
+          Copy-Item -Recurse src-tauri/firmware/* $fw
           Compress-Archive -Path "$fw/*" -DestinationPath "$out/Procon-Bridge-firmware-$version.zip"
           Remove-Item -Recurse -Force $fw
           Get-ChildItem $out | Format-Table Name, Length
@@ -113,7 +132,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           cd release-files
-          sha256sum * > SHA256SUMS.txt
+          sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
           flags=()
           # A tag with a hyphen (v0.4.0-rc.1) is a pre-release.
@@ -129,8 +148,8 @@ jobs:
           The app needs the WebView2 runtime (part of Windows 11 and of current Windows 10).
 
           **Firmware.** The app carries the ESP32 firmware of this release and flashes it from its Firmware
-          section. `Procon-Bridge-firmware-<version>.zip` holds the same images (`bootloader.bin`, `partitions.bin`,
-          `firmware.bin`, `manifest.json`) for "Flash from file".
+          section. `Procon-Bridge-firmware-<version>.zip` holds the same bundle (`manifest.json` and one folder of
+          images per board, for example `esp32-devkit/firmware.bin`) for "Flash from file".
 
           Experimental: the chain has not been verified on a real Switch 2 yet. See README.md and docs/LATENCY.md.
           EOF

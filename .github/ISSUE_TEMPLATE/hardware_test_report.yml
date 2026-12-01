@@ -35,7 +35,7 @@ body:
     id: controller
     attributes:
       label: Controller
-      description: Model, mode and VID:PID from `--list`.
+      description: Model, mode and VID:PID from the app's Devices list or `headless --list`.
       placeholder: SCUF Omega, receiver in PS5 mode, 1B1C:3A29
     validations:
       required: true
@@ -110,7 +110,7 @@ body:
     id: summary
     attributes:
       label: Latency summary
-      description: Paste the summary printed at the end of `--latency --latency-seconds N`.
+      description: Paste the summary of the app's Latency section (Copy summary) or the one printed at the end of `headless --seconds N`.
       render: text
     validations:
       required: true

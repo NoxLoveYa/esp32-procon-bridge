@@ -1,10 +1,5 @@
 version: 2
 updates:
-  - package-ecosystem: pip
-    directory: /pc
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -18,6 +13,17 @@ updates:
     ignore:
       # Pinned on purpose (design section 3): espflash's library API moves between minor versions.
       - dependency-name: espflash
+  - package-ecosystem: cargo
+    directory: /firmware-rs
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    ignore:
+      # Pinned together on purpose (docs/V2-DESIGN.md 3.5): esp-idf-sys picks the IDF version and its
+      # bindings, esp-idf-hal and esp-idf-svc must match it. Move them by hand, then run the hardware parity run.
+      - dependency-name: esp-idf-sys
+      - dependency-name: esp-idf-hal
+      - dependency-name: esp-idf-svc
   - package-ecosystem: npm
     directory: /app
     schedule:

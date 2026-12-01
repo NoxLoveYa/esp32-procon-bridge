@@ -4,11 +4,11 @@
 
 ## Checklist
 
-- [ ] `python -m pytest pc` passes
+- [ ] `cd app && cargo fmt --all --check && cargo clippy --locked -p procon-protocol -p bridge-core -p firmware-flash --all-targets -- -D warnings && cargo test --locked -p procon-protocol -p bridge-core -p firmware-flash` passes
 - [ ] `cd firmware && pio test -e native` passes (and `pio run -e esp32dev` builds if firmware code changed)
-- [ ] Tests added or updated for new logic
+- [ ] Tests added or updated for new logic; the golden fixtures are not edited (new behaviour gets a new fixture)
 - [ ] Docs updated (READMEs, `docs/`, `CHANGELOG.md`)
-- [ ] If `docs/PROTOCOL.md` changed: **both** `pc/` and `firmware/` are updated in this PR, with tests on both sides
+- [ ] If `docs/PROTOCOL.md` changed: **both** `firmware/` and `app/` are updated in this PR, with tests on both sides
 
 ## Hardware tested?
 
