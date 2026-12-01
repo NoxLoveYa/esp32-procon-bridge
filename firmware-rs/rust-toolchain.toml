@@ -1,0 +1,2 @@
+[toolchain]
+channel = "esp"            # installed by: espup install --toolchain-version 1.100.0.0 --targets esp32 --std

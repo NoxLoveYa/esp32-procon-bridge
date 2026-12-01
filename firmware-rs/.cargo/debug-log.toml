@@ -1,0 +1,9 @@
+# Debug build: `cargo build --release --features debug-log --config .cargo/debug-log.toml`.
+# The debug sdkconfig layer sits on top of the normal one, and a separate target dir keeps the two IDF
+# configurations from rebuilding each other. (With CARGO_TARGET_DIR set, the build-dir setting below is
+# overridden by the environment: use a second directory there, see README.md.)
+[build]
+target-dir = "target-debuglog"
+
+[env]
+ESP_IDF_SDKCONFIG_DEFAULTS = "sdkconfig.defaults;sdkconfig.debug"

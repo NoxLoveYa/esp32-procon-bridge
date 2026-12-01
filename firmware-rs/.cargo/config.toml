@@ -1,0 +1,25 @@
+[build]
+target = "xtensa-esp32-espidf"
+
+[target.xtensa-esp32-espidf]
+linker = "ldproxy"
+# No `runner`: `cargo run` would make espflash write its own default bootloader and partition table and
+# skip the checks. Flash the three images that scripts/images.sh checks with the app's `flash_cli` example
+# (README.md, "Flash"); never `espflash --monitor`: UART0 carries the binary protocol.
+rustflags = ["--cfg", "espidf_time64"]
+
+[unstable]
+build-std = ["std", "panic_abort"]
+
+[env]
+MCU = "esp32"
+ESP_IDF_VERSION = "v5.5.3"
+ESP_IDF_TOOLS_INSTALL_DIR = "global"        # ~/.espressif: shared and cacheable
+ESP_IDF_SDKCONFIG_DEFAULTS = "sdkconfig.defaults"
+# bindgen uses the libclang of the esp toolchain (espup sets LIBCLANG_PATH): do not also download the IDF's
+# own clang (2.7 GB, never needed).
+ESP_IDF_INSTALL_CLANG = "false"
+PROCON_BOARD = "esp32-devkit"
+# esp-idf-sys finds this crate (its sdkconfig.defaults, its metadata) from the target dir's parent. With
+# CARGO_TARGET_DIR outside the crate (the short path of README.md, Windows) it cannot: say where it is.
+CARGO_WORKSPACE_DIR = { value = "", relative = true }

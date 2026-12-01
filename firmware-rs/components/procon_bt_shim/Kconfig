@@ -1,0 +1,12 @@
+menu "Procon bridge"
+
+    config PROCON_DEBUG_LOG
+        bool "Debug log build"
+        default n
+        help
+            Debug build of the Procon bridge firmware: the esp_log output (the Bluedroid trace) is routed
+            into a ring buffer that the firmware sends to the PC as LOG frames, and the debug commands
+            0x70..0x77 are available. Set by sdkconfig.debug; the Cargo feature "debug-log" must be
+            enabled with it (build.rs checks both).
+
+endmenu
