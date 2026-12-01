@@ -1,5 +1,5 @@
 //! Non-blocking pairing (design section 7.3), port of `Bridge._pair` and `_wait_first_status` in
-//! `pc/bridge.py`. The supervisor owns one [`Pairing`] and calls [`Pairing::poll`] on every tick with
+//! the Python bridge. The supervisor owns one [`Pairing`] and calls [`Pairing::poll`] on every tick with
 //! the latest STATUS; the returned [`PairAction`]s are the frames to write (through the input thread's
 //! control ring, never from the supervisor thread).
 //!

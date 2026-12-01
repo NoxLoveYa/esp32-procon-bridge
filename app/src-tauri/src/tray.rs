@@ -50,7 +50,9 @@ pub fn tint(state: &BridgeState) -> Tint {
         Phase::Stopped => Tint::Stopped,
         Phase::Streaming => Tint::Streaming,
         Phase::Error => Tint::Error,
-        Phase::Searching | Phase::LinkOpen | Phase::Ready | Phase::Flashing => Tint::Waiting,
+        Phase::Searching | Phase::LinkOpen | Phase::Ready | Phase::Flashing | Phase::Detecting => {
+            Tint::Waiting
+        }
     }
 }
 
@@ -68,6 +70,7 @@ pub fn status_line(state: &BridgeState, est_ms: Option<f64>) -> String {
             None => "ESP32 ready · no controller".to_string(),
         },
         Phase::Flashing => "Flashing firmware".to_string(),
+        Phase::Detecting => "Reading the board".to_string(),
         Phase::Error => format!("Error: {}", state.error.as_deref().unwrap_or("see the log")),
         Phase::Streaming => {
             let mut line = String::from("Streaming");
@@ -265,6 +268,8 @@ mod tests {
             status: Some(SwitchStatus { state: 4, leds }),
             firmware: None,
             firmware_outdated: false,
+            info: None,
+            protocol: None,
         });
         s
     }
@@ -316,10 +321,13 @@ mod tests {
             Phase::LinkOpen,
             Phase::Ready,
             Phase::Flashing,
+            Phase::Detecting,
         ] {
             s.phase = phase;
             assert_eq!(tint(&s), Tint::Waiting, "{phase:?}");
         }
+        s.phase = Phase::Detecting;
+        assert_eq!(status_line(&s, None), "Reading the board");
         s.phase = Phase::Streaming;
         assert_eq!(tint(&s), Tint::Streaming);
         s.phase = Phase::Error;

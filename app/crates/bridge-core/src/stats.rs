@@ -1,4 +1,4 @@
-//! Latency measurements and their text output. Port of the pure part of `pc/latency.py`: windows,
+//! Latency measurements and their text output. Port of the pure part of the Python reference's `latency.py`: windows,
 //! summaries, the delay estimate and the per-second line. The text is identical to Python's so app
 //! reports paste into `docs/LATENCY.md` tables. The reporter thread of Python is the supervisor's job
 //! (WP4); here are only the pieces it calls.

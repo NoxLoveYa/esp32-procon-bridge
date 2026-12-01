@@ -12,6 +12,8 @@ path = "src/main.rs"
 
 [build-dependencies]
 tauri-build = { workspace = true }
+# build.rs reads the staged firmware/manifest.json (schema 2) to embed the files it lists.
+serde_json = { workspace = true }
 
 [dependencies]
 bridge-core = { workspace = true }

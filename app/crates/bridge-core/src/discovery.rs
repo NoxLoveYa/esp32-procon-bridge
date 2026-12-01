@@ -1,23 +1,32 @@
 //! Device discovery (design section 7.4): known pads, ESP32 USB-serial ports, `parse_vidpid`. Port of
-//! `find_pads`, `_is_esp_port`, `autopick_port`, `list_devices` and `parse_vidpid` in `pc/bridge.py`.
+//! `find_pads`, `_is_esp_port`, `autopick_port`, `list_devices` and `parse_vidpid` in the Python bridge.
 //!
 //! Pads: the HID side lives in [`crate::hid`] (`find_pads`, `HidBackend`); this module adds the lists the
 //! UI shows ([`PadInfo`]). Ports: [`PortLister`] is `serialport::available_ports()`, which only reads
 //! the registry / sysfs and never opens a port.
 
+use std::sync::OnceLock;
+
+use procon_boards::Registry;
 use serde::Serialize;
 
 use crate::hid::{find_pads, Bus, HidEntry};
 use crate::parse::{is_no_rumble, known_format};
 use crate::settings::{Devices, PortId};
 
-/// Python `SERIAL_VIDPIDS`: CP210x (10C4:EA60), CH340 (1A86:7523) and the CH9102 family.
-pub const SERIAL_VIDPIDS: &[(u16, u16)] = &[
-    (0x10C4, 0xEA60),
-    (0x1A86, 0x7523),
-    (0x1A86, 0x55D4),
-    (0x1A86, 0x5523),
-];
+/// The USB-serial chips the boards of the registry list (`usb.bridges` of every `boards/<id>/board.toml`):
+/// CP210x (10C4:EA60), CH340 (1A86:7523) and the CH9102 family today. This replaced the Python
+/// `SERIAL_VIDPIDS` list, so a new board's chip is a data change.
+pub fn serial_vidpids() -> &'static [(u16, u16)] {
+    static IDS: OnceLock<Vec<(u16, u16)>> = OnceLock::new();
+    IDS.get_or_init(|| {
+        Registry::embedded()
+            .usb_bridges()
+            .into_iter()
+            .map(|c| (c.vid, c.pid))
+            .collect()
+    })
+}
 /// Python `SERIAL_HINTS`: words of a USB-serial chip's name.
 pub const SERIAL_HINTS: &[&str] = &["cp210", "ch340", "ch341", "silicon labs", "wch"];
 
@@ -137,7 +146,8 @@ impl PortEntry {
         if SERIAL_HINTS.iter().any(|h| text.contains(h)) {
             return true;
         }
-        self.vidpid().is_some_and(|id| SERIAL_VIDPIDS.contains(&id))
+        self.vidpid()
+            .is_some_and(|id| serial_vidpids().contains(&id))
     }
 
     /// What `devices.last_port` stores.
@@ -390,6 +400,27 @@ mod tests {
         ] {
             assert!(parse_vidpid(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_port_candidates_are_the_usb_bridges_of_the_board_registry() {
+        // The four chips the Python bridge knew; they now come from `boards/esp32-devkit/board.toml`.
+        let ids = serial_vidpids();
+        for want in [
+            (0x10C4, 0xEA60),
+            (0x1A86, 0x7523),
+            (0x1A86, 0x55D4),
+            (0x1A86, 0x5523),
+        ] {
+            assert!(
+                ids.contains(&want),
+                "{want:04X?} is missing from {ids:04X?}"
+            );
+        }
+        assert!(
+            !ids.contains(&(0x0403, 0x6001)),
+            "FTDI is not a listed bridge"
+        );
     }
 
     #[test]

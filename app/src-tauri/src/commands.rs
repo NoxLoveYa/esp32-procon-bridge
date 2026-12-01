@@ -7,7 +7,8 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use bridge_core::state::{Candidates, FlashStage, LogLine};
+use bridge_core::board::{self, BoardOption, BoardSource, DetectStatus};
+use bridge_core::state::{Candidates, FlashStage, LogLine, Phase};
 use bridge_core::{BridgeState, Command, Settings};
 use procon_protocol::{ConfigKeyDef, CONFIG_KEYS};
 use serde::{Deserialize, Serialize};
@@ -204,9 +205,12 @@ pub fn select_pad(state: State<'_, AppState>, id: Option<String>) -> Result<(), 
 
 #[derive(Serialize)]
 pub struct FirmwareInfo {
-    bundled: Option<firmware_flash::Manifest>,
-    /// The version of the last boot LOG seen this session; unknown until the board restarts while the app has the port.
+    bundled: Option<firmware_flash::BundleSummary>,
+    /// The firmware version on the board: the INFO frame's, else the last boot LOG seen this session (a firmware
+    /// without INFO only prints it when the board restarts while the app has the port).
     device: Option<String>,
+    /// Every board the app offers (the registry): the override list of the Firmware panel.
+    boards: Vec<BoardOption>,
 }
 
 #[tauri::command]
@@ -214,7 +218,33 @@ pub fn firmware_info(state: State<'_, AppState>) -> Result<FirmwareInfo, String>
     Ok(FirmwareInfo {
         bundled: firmware_bundle::bundled_manifest(),
         device: state.bridge()?.state().esp.and_then(|e| e.firmware),
+        boards: board::options(),
     })
+}
+
+/// The board override: `null` = the app decides (firmware INFO, chip detection). An id the registry does not offer is
+/// refused with a sentence and nothing is changed.
+#[tauri::command]
+pub fn select_board(state: State<'_, AppState>, id: Option<String>) -> Result<(), String> {
+    if let Some(id) = &id {
+        if !board::is_offered(id) {
+            return Err(bridge_core::settings::SettingsError::UnknownBoard(id.clone()).to_string());
+        }
+    }
+    state.edit_settings(|s| s.devices.board = id.clone());
+    state.bridge()?.send(Command::SelectBoard(id));
+    Ok(())
+}
+
+/// "Detect board": read the chip with espflash (the bridge lets go of the port, the ESP32 restarts once). The answer
+/// is `bridge-state.detect`.
+#[tauri::command]
+pub fn detect_board(state: State<'_, AppState>) -> Result<(), String> {
+    if state.flashing.load(Ordering::SeqCst) {
+        return Err("A flash is running: wait for it to finish.".to_string());
+    }
+    state.bridge()?.send(Command::DetectBoard);
+    Ok(())
 }
 
 /// The native file dialog: any file of a firmware build folder, or a merged image. `null` when cancelled.
@@ -264,14 +294,96 @@ impl Drop for FlashFlag<'_> {
     }
 }
 
+/// What a flash does about the board (V2-DESIGN 5.6, 5.7), from the bridge's state.
+#[derive(Debug, PartialEq, Eq)]
+enum FlashBoard {
+    /// Flash the images of this board.
+    Use(String),
+    /// Only a guess so far (a firmware without INFO, the USB chip) or nothing: read the chip first.
+    Detect,
+    /// No image can be right: say why.
+    Refuse(String),
+}
+
+/// The board for a flash. An override, the firmware's INFO and a chip reading are certain enough; a guess is
+/// confirmed by reading the chip first (the flash job reads it again and refuses a mismatch before any write).
+fn flash_board(s: &BridgeState) -> FlashBoard {
+    match &s.board {
+        Some(b) if matches!(b.source, BoardSource::Assumed) => FlashBoard::Detect,
+        Some(b) if !b.known => FlashBoard::Refuse(format!(
+            "The firmware says its board is \"{}\", which this app does not know. Choose a board under Board, or use \"Flash from file\" with an image for it.",
+            b.id
+        )),
+        Some(b) => FlashBoard::Use(b.id.clone()),
+        None if s.detect.status == DetectStatus::Unsupported => {
+            FlashBoard::Refuse(s.detect.message.clone().unwrap_or_default())
+        }
+        None => FlashBoard::Detect,
+    }
+}
+
+/// A chip reading is on its way (or just ended): wait for it, at most `limit`.
+fn wait_for_detect(
+    bridge: &bridge_core::Bridge,
+    before: &BridgeState,
+    limit: Duration,
+) -> BridgeState {
+    let start = std::time::Instant::now();
+    let mut started = false;
+    loop {
+        let s = bridge.state();
+        let running = s.phase == Phase::Detecting;
+        started |= running;
+        let changed = s.detect != before.detect;
+        if !running && (started || changed) {
+            return s;
+        }
+        // It never started (no port, no flasher): the state already says why, or nothing changed.
+        if start.elapsed() > limit || (!started && start.elapsed() > Duration::from_secs(3)) {
+            return s;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The board id this flash is for, reading the chip first when the board is only guessed.
+fn board_for_flash(bridge: &bridge_core::Bridge) -> Result<String, String> {
+    let mut s = bridge.state();
+    match flash_board(&s) {
+        FlashBoard::Use(id) => return Ok(id),
+        FlashBoard::Refuse(why) => return Err(why),
+        FlashBoard::Detect => {}
+    }
+    bridge.send(Command::DetectBoard);
+    s = wait_for_detect(bridge, &s, Duration::from_secs(90));
+    match flash_board(&s) {
+        FlashBoard::Use(id) => Ok(id),
+        FlashBoard::Refuse(why) => Err(why),
+        // The chip could not be read (or nothing says): the guess stands, and the flash job reads the chip
+        // itself and refuses before any write if it does not fit. With no guess there is nothing to flash.
+        FlashBoard::Detect => match (&s.board, &s.detect.message) {
+            (Some(b), _) => Ok(b.id.clone()),
+            (None, Some(why)) => Err(why.clone()),
+            (None, None) => Err(
+                "The board could not be identified: use Detect board, or choose it under Board."
+                    .to_string(),
+            ),
+        },
+    }
+}
+
 fn run_flash(state: &AppState, source: FlashSource, erase_nvs: bool) -> Result<(), String> {
     let _flag = FlashFlag(state);
     let bridge = state.bridge()?;
+    let board = board_for_flash(&bridge)?;
     let (images, what) = match &source {
-        FlashSource::Bundled => (firmware_bundle::bundled_images()?, "bundled".to_string()),
+        FlashSource::Bundled => (
+            firmware_bundle::bundled_images_for(&board)?,
+            format!("bundled for {board}"),
+        ),
         FlashSource::Path(p) => (
-            firmware_bundle::images_from_path(&PathBuf::from(p))?,
-            format!("from {p}"),
+            firmware_bundle::images_from_path_for(&PathBuf::from(p), &board)?,
+            format!("from {p} for {board}"),
         ),
     };
     let job = firmware_bundle::make_job(&images, erase_nvs, &what)?;
@@ -358,5 +470,114 @@ mod tests {
     #[test]
     fn the_startup_argument_is_the_one_the_design_names() {
         assert_eq!(AUTOSTART_ARG, "--minimized");
+    }
+
+    // ---------------------------------------------------------------- the board of a flash
+
+    use bridge_core::board::{BoardChoice, DetectView, Detected};
+    use firmware_flash::DeviceFacts;
+
+    fn state_with(board: Option<(&str, BoardSource, bool)>, detect: DetectView) -> BridgeState {
+        let mut s = BridgeState::stopped(&Settings::default());
+        s.board = board.map(|(id, source, known)| BoardChoice {
+            id: id.to_string(),
+            name: id.to_string(),
+            source,
+            known,
+        });
+        s.detect = detect;
+        s
+    }
+
+    fn facts(chip: &str, features: &[&str]) -> DeviceFacts {
+        DeviceFacts {
+            chip: chip.into(),
+            revision: Some((3, 1)),
+            flash_size: Some(4 << 20),
+            features: features.iter().map(|s| (*s).into()).collect(),
+            mac: None,
+            crystal_mhz: None,
+        }
+    }
+
+    #[test]
+    fn a_certain_board_is_flashed_a_guess_is_confirmed_by_reading_the_chip() {
+        for source in [
+            BoardSource::Override,
+            BoardSource::Firmware,
+            BoardSource::Detected,
+        ] {
+            assert_eq!(
+                flash_board(&state_with(
+                    Some(("esp32-devkit", source, true)),
+                    DetectView::idle()
+                )),
+                FlashBoard::Use("esp32-devkit".into()),
+                "{source:?}"
+            );
+        }
+        // a legacy firmware or the USB chip only suggest the board
+        assert_eq!(
+            flash_board(&state_with(
+                Some(("esp32-devkit", BoardSource::Assumed, true)),
+                DetectView::idle()
+            )),
+            FlashBoard::Detect
+        );
+        // nothing says: read the chip
+        assert_eq!(
+            flash_board(&state_with(None, DetectView::idle())),
+            FlashBoard::Detect
+        );
+    }
+
+    #[test]
+    fn a_chip_that_cannot_run_the_bridge_refuses_the_flash_with_its_sentence() {
+        let d = Detected::new(
+            "COM5",
+            facts("esp32s3", &["WiFi", "BLE", "Dual Core", "240MHz"]),
+        );
+        let refused = flash_board(&state_with(None, DetectView::of(&d)));
+        let FlashBoard::Refuse(why) = refused else {
+            panic!("{refused:?}")
+        };
+        assert!(
+            why.starts_with("ESP32-S3 has Bluetooth LE only, not Bluetooth Classic"),
+            "{why}"
+        );
+        assert!(
+            why.ends_with("Use a classic ESP32 board (ESP32-WROOM-32)."),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_board_the_firmware_names_but_this_app_does_not_know_is_not_flashed_blindly() {
+        let s = state_with(
+            Some(("future-board", BoardSource::Firmware, false)),
+            DetectView::idle(),
+        );
+        let FlashBoard::Refuse(why) = flash_board(&s) else {
+            panic!("expected a refusal")
+        };
+        assert!(
+            why.contains("future-board") && why.contains("Choose a board"),
+            "{why}"
+        );
+        // an override, even for a board the firmware does not name, is the user's word
+        let s = state_with(
+            Some(("esp32-devkit", BoardSource::Override, true)),
+            DetectView::idle(),
+        );
+        assert_eq!(flash_board(&s), FlashBoard::Use("esp32-devkit".into()));
+    }
+
+    #[test]
+    fn the_default_board_of_the_flash_crate_is_the_one_a_legacy_firmware_gets() {
+        // 0.2.x firmware predates INFO and only ever ran on this board: the two crates must agree.
+        assert_eq!(
+            bridge_core::board::LEGACY_BOARD,
+            firmware_flash::DEFAULT_BOARD
+        );
     }
 }

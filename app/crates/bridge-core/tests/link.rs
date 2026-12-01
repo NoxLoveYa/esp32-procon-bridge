@@ -2,7 +2,7 @@
 //! PING/PONG through the ping table and the real RX thread, error and close handling.
 //!
 //! Ports of `test_rx_thread_decodes_pong_stats_and_cfg_log_from_a_real_byte_stream` and the dispatch and
-//! ping tests of `pc/tests/test_bridge.py`. The overlapped Windows code itself is tested in `link/win.rs`
+//! ping tests of the Python bridge's tests. The overlapped Windows code itself is tested in `link/win.rs`
 //! on a named pipe, the write ring's rules in `link/slots.rs`.
 
 use std::sync::atomic::Ordering;

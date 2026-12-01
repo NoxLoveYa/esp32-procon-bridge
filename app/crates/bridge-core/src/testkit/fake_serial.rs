@@ -18,8 +18,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use procon_protocol::{
-    encode_frame_vec, key_by_id, FrameDecoder, Stats, CFG_RESET, CMD_PAIR, CMD_STATUS, T_COMMAND,
-    T_CONFIG, T_INPUT, T_LOG, T_PING, T_PONG, T_RUMBLE, T_STATS, T_STATUS,
+    encode_frame_vec, encode_info, key_by_id, FrameDecoder, Info, Stats, CFG_RESET, CMD_INFO,
+    CMD_PAIR, CMD_STATUS, IMPL_C, IMPL_RUST, INFO_MAX_FRAME_LEN, T_COMMAND, T_CONFIG, T_INPUT,
+    T_LOG, T_PING, T_PONG, T_RUMBLE, T_STATS, T_STATUS,
 };
 
 use crate::discovery::{PortEntry, PortLister};
@@ -44,9 +45,68 @@ impl WrittenFrame {
     }
 }
 
+/// What a firmware of protocol revision 2 says in its INFO frame (`docs/PROTOCOL.md` 0x25).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FakeInfo {
+    pub implementation: u8,
+    pub version: [u8; 3],
+    pub build_flags: u8,
+    pub capabilities: u16,
+    pub chip_revision: u16,
+    pub bd_addr: [u8; 6],
+    pub board_id: String,
+    pub build_tag: String,
+}
+
+impl FakeInfo {
+    /// The C firmware 0.3.0 on an `esp32-devkit`: the example frame of `docs/PROTOCOL.md`.
+    pub fn c_030() -> FakeInfo {
+        FakeInfo {
+            implementation: IMPL_C,
+            version: [0, 3, 0],
+            build_flags: 0,
+            capabilities: procon_protocol::CAP_CLASSIC_HID,
+            chip_revision: 301,
+            bd_addr: [0x7C, 0xBB, 0x8A, 0x13, 0xD7, 0x21],
+            board_id: "esp32-devkit".to_string(),
+            build_tag: String::new(),
+        }
+    }
+
+    /// The Rust firmware 0.4.0 (the other example frame).
+    pub fn rust_040() -> FakeInfo {
+        FakeInfo {
+            implementation: IMPL_RUST,
+            version: [0, 4, 0],
+            build_tag: "8950b84".to_string(),
+            ..FakeInfo::c_030()
+        }
+    }
+
+    /// The whole INFO frame (`A5 5A 25 len payload crc`).
+    pub fn frame(&self) -> Vec<u8> {
+        let mut info = Info::new(
+            self.implementation,
+            self.version,
+            self.chip_revision,
+            self.bd_addr,
+            &self.board_id,
+            &self.build_tag,
+        );
+        info.build_flags = self.build_flags;
+        info.capabilities = self.capabilities;
+        let mut out = [0u8; INFO_MAX_FRAME_LEN];
+        let n = encode_info(&info, &mut out).expect("a valid INFO");
+        out[..n].to_vec()
+    }
+}
+
 /// What the scripted ESP32 does.
 #[derive(Debug, Clone)]
 pub struct EspScript {
+    /// What COMMAND 0x03 gets: an INFO frame. `None` is a legacy firmware (0.2.x): it logs
+    /// `command: unknown 0x03` and sends no INFO.
+    pub info: Option<FakeInfo>,
     /// The firmware has booted at this clock time; before it nothing is sent and nothing answered.
     pub boot_at: f64,
     /// STATUS state and LED byte it reports.
@@ -67,6 +127,7 @@ pub struct EspScript {
 impl Default for EspScript {
     fn default() -> Self {
         EspScript {
+            info: Some(FakeInfo::c_030()),
             boot_at: f64::NEG_INFINITY,
             state: 3,
             leds: 0,
@@ -176,6 +237,31 @@ impl FakeSerial {
     pub fn silent(self) -> Self {
         self.script(|s| s.silent = true);
         self
+    }
+
+    /// A firmware of protocol 1 (0.2.x): COMMAND 0x03 is "unknown", nothing answers it.
+    pub fn legacy(self) -> Self {
+        self.script(|s| s.info = None);
+        self
+    }
+
+    /// The firmware reports this INFO.
+    pub fn with_info(self, info: FakeInfo) -> Self {
+        self.script(|s| s.info = Some(info));
+        self
+    }
+
+    /// The Rust firmware 0.4.0.
+    pub fn rust_firmware(self) -> Self {
+        self.with_info(FakeInfo::rust_040())
+    }
+
+    /// The boot INFO the firmware sends on its own (after the neutral RUMBLE, before the boot LOG), if any.
+    pub fn send_boot_info(&self) {
+        let info = self.lock().script.info.clone();
+        if let Some(info) = info {
+            self.send_raw(&info.frame());
+        }
     }
 
     pub fn no_config_replies(self) -> Self {
@@ -340,6 +426,14 @@ impl FakeSerial {
             .count()
     }
 
+    /// COMMAND 0x03 frames written (INFO requests).
+    pub fn info_requests(&self) -> usize {
+        self.frames_of(T_COMMAND)
+            .iter()
+            .filter(|f| f.payload == [CMD_INFO])
+            .count()
+    }
+
     pub fn input_count(&self) -> usize {
         self.frames_of(T_INPUT).len()
     }
@@ -440,6 +534,13 @@ fn on_write(serial: &FakeSerial, bytes: &[u8]) -> Result<(), LinkLost> {
             T_COMMAND if payload == [CMD_STATUS] => {
                 let p = [s.script.state, s.script.leds];
                 push_frame(&mut s, T_STATUS, &p);
+                replied = true;
+            }
+            T_COMMAND if payload == [CMD_INFO] => {
+                match s.script.info.clone() {
+                    Some(info) => s.to_pc.extend(info.frame()),
+                    None => push_frame(&mut s, T_LOG, b"command: unknown 0x03"),
+                }
                 replied = true;
             }
             T_COMMAND if payload == [CMD_PAIR] => {

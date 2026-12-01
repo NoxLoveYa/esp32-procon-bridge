@@ -8,11 +8,12 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
-use procon_protocol::Stats;
+use procon_protocol::{Info, Stats, INFO_MAX_BOARD_ID_LEN, INFO_MAX_BUILD_TAG_LEN};
 use thiserror::Error;
 
 pub use crate::convert::ConvSettings;
 use crate::parse::{Format, ImuCalibration, PadState};
+use crate::touch::TouchLive;
 
 /// Capacity of the supervisor -> `bridge-input` control ring ([`InputCtl`]).
 pub const CTL_RING_CAPACITY: usize = 64;
@@ -313,6 +314,10 @@ impl InputCtl {
 /// Supervisor -> `bridge-input` (rtrb, capacity [`HANDOFF_RING_CAPACITY`]); the boxes are built by the
 /// supervisor. (WP3 added the `Arc<LinkShared>` to `Link`: the design's contract left no way for the
 /// pump to reach the RX side's atomics.)
+///
+/// `PadSetup` is `Copy` and carries the conversion settings with the touchpad's (a few hundred bytes), so
+/// the `Pad` variant is the large one; boxing it would make the input thread free memory.
+#[allow(clippy::large_enum_variant)]
 pub enum Handoff {
     /// Opened and set up (calibration, layout, bus) off the hot thread.
     Pad(Box<dyn HidPort>, PadSetup),
@@ -369,6 +374,66 @@ pub enum RxEvent {
         version_len: u8,
         version: [u8; 16],
     },
+    /// An INFO frame (protocol revision 2): the firmware's board, version and implementation.
+    Info(InfoEvent),
+    /// An INFO frame that did not parse; the payload length.
+    BadInfo(u8),
+}
+
+/// An INFO payload decoded into fixed arrays, so the RX thread allocates nothing for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InfoEvent {
+    pub layout: u8,
+    /// `IMPL_C` or `IMPL_RUST`; another value is a firmware this app does not know.
+    pub implementation: u8,
+    pub version: [u8; 3],
+    pub build_flags: u8,
+    pub capabilities: u16,
+    pub protocol: u8,
+    pub chip: u8,
+    pub chip_revision: u16,
+    pub bd_addr: [u8; 6],
+    board_len: u8,
+    board_id: [u8; INFO_MAX_BOARD_ID_LEN],
+    tag_len: u8,
+    build_tag: [u8; INFO_MAX_BUILD_TAG_LEN],
+}
+
+impl InfoEvent {
+    /// Copy a parsed INFO. `parse_info` has already limited both strings to 32 ASCII bytes.
+    pub fn from_info(info: &Info<'_>) -> InfoEvent {
+        let mut board_id = [0u8; INFO_MAX_BOARD_ID_LEN];
+        let n = info.board_id.len().min(INFO_MAX_BOARD_ID_LEN);
+        board_id[..n].copy_from_slice(&info.board_id.as_bytes()[..n]);
+        let mut build_tag = [0u8; INFO_MAX_BUILD_TAG_LEN];
+        let m = info.build_tag.len().min(INFO_MAX_BUILD_TAG_LEN);
+        build_tag[..m].copy_from_slice(&info.build_tag.as_bytes()[..m]);
+        InfoEvent {
+            layout: info.layout,
+            implementation: info.implementation,
+            version: info.version,
+            build_flags: info.build_flags,
+            capabilities: info.capabilities,
+            protocol: info.protocol,
+            chip: info.chip,
+            chip_revision: info.chip_revision,
+            bd_addr: info.bd_addr,
+            board_len: n as u8,
+            board_id,
+            tag_len: m as u8,
+            build_tag,
+        }
+    }
+
+    /// The board id (`esp32-devkit`).
+    pub fn board_id(&self) -> &str {
+        std::str::from_utf8(&self.board_id[..usize::from(self.board_len)]).unwrap_or("")
+    }
+
+    /// The build tag (a git short sha, maybe with `-dirty`); empty when the firmware has none.
+    pub fn build_tag(&self) -> &str {
+        std::str::from_utf8(&self.build_tag[..usize::from(self.tag_len)]).unwrap_or("")
+    }
 }
 
 impl RxEvent {
@@ -396,6 +461,8 @@ pub struct LiveState {
     /// The newest IMU sample in Switch units.
     pub imu_newest: [i16; 6],
     pub stalled: bool,
+    /// The touchpad's contribution and curve operating point; `None` unless the mode is joystick.
+    pub touch: Option<TouchLive>,
     pub raw_len: u8,
     pub raw: [u8; RAW_BYTES],
     /// Pad reports so far.
@@ -409,6 +476,7 @@ impl Default for LiveState {
             head: [0; 9],
             imu_newest: crate::imu::NEUTRAL_IMU,
             stalled: false,
+            touch: None,
             raw_len: 0,
             raw: [0; RAW_BYTES],
             reports: 0,

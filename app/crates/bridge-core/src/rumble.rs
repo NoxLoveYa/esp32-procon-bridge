@@ -1,5 +1,5 @@
 //! Switch HD-rumble decode: the RUMBLE frame payload -> motor values for the PlayStation pad. Port of
-//! the rumble half of `pc/convert.py`. The amplitude maths use `powf` and `round_ties_even`; the golden
+//! the rumble half of the Python reference's `convert.py`. The amplitude maths use `powf` and `round_ties_even`; the golden
 //! file `tests/golden/rumble.json` pins every amplitude to the bit.
 
 use thiserror::Error;

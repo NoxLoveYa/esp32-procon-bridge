@@ -5,7 +5,7 @@
 //! reader); after each step the rig waits until it has taken every byte the fake ESP32 sent, so a reply the
 //! fake sent "at once" is seen at once.
 //!
-//! Ports of `pc/tests/test_bridge.py`: pairing (6), CONFIG (3), dispatch, ping/RTT and the RX stream are
+//! Ports of the Python bridge's tests: pairing (6), CONFIG (3), dispatch, ping/RTT and the RX stream are
 //! here and in `tests/link.rs`, `src/rx.rs`, `src/pairing.rs`.
 
 use std::sync::{Arc, Mutex};
@@ -25,9 +25,10 @@ use bridge_core::supervisor::{
 use bridge_core::sys::PriorityPref;
 use bridge_core::telemetry::{input_channel, SupervisorEnds};
 use bridge_core::testkit::fake_hid::FakeHid;
-use bridge_core::testkit::fake_serial::{FakeLinks, FakePorts, FakeSerial, SharedHid};
+use bridge_core::testkit::fake_serial::{FakeInfo, FakeLinks, FakePorts, FakeSerial, SharedHid};
 use bridge_core::testkit::VirtualClock;
-use procon_protocol::{Stats, CMD_STATUS, T_COMMAND, T_STATS};
+use procon_boards::DeviceFacts;
+use procon_protocol::{Stats, CMD_INFO, CMD_STATUS, T_COMMAND, T_STATS};
 
 // ------------------------------------------------------------------ the rig
 
@@ -269,9 +270,10 @@ fn a_board_that_runs_the_firmware_takes_the_bridge_to_ready_and_its_port_is_reme
     );
     assert_eq!(
         esp.frames_of(T_COMMAND).len(),
-        1,
-        "nothing but the status request"
+        2,
+        "nothing but the status request and, once the firmware runs, one INFO request (it answers at once)"
     );
+    assert_eq!(esp.info_requests(), 1);
     // the settings the shell stores now name the port
     let saved = rig.events().into_iter().rev().find_map(|e| match e {
         BridgeEvent::Settings(s) => Some(s),
@@ -773,7 +775,7 @@ fn pair_while_stopped_starts_the_bridge() {
 
 // ------------------------------------------------------------------ pairing
 //
-// Ports of the six pairing tests of `pc/tests/test_bridge.py` against the whole supervisor.
+// Ports of the six pairing tests of the Python bridge's tests against the whole supervisor.
 
 fn pair_step(r: &Rig) -> bridge_core::pairing::PairStep {
     r.state().pairing.step
@@ -916,14 +918,15 @@ fn pair_pending_stays_set_until_confirmed_and_resumes_when_the_link_reconnects()
 }
 
 #[test]
-fn without_the_pair_command_only_a_status_request_is_ever_sent() {
+fn without_the_pair_command_only_status_and_info_requests_are_ever_sent() {
     let mut rig = Rig::new();
     let esp = rig.board("COM5");
     rig.start();
     rig.run(3.0);
     let cmds = esp.frames_of(T_COMMAND);
-    assert_eq!(cmds.len(), 1);
+    assert_eq!(cmds.len(), 2);
     assert_eq!(cmds[0].payload, [CMD_STATUS]);
+    assert_eq!(cmds[1].payload, [CMD_INFO], "asked once, answered at once");
     assert!(esp.pair_sends().is_empty());
 }
 
@@ -1354,6 +1357,10 @@ struct FakeRunner {
     fail: bool,
     /// `(port, the COM port was already closed, what the job says)` per call.
     calls: Mutex<Vec<(String, bool, String)>>,
+    /// What `detect` answers; `None` = "this build cannot read the chip" (the trait's default).
+    detect_answer: Mutex<Option<Result<DeviceFacts, String>>>,
+    /// `(port, the COM port was already closed)` per `detect` call.
+    detects: Mutex<Vec<(String, bool)>>,
 }
 
 impl FakeRunner {
@@ -1362,15 +1369,38 @@ impl FakeRunner {
             esp: Mutex::new(None),
             fail,
             calls: Mutex::new(Vec::new()),
+            detect_answer: Mutex::new(None),
+            detects: Mutex::new(Vec::new()),
         })
     }
 
     fn set_esp(&self, esp: &FakeSerial) {
         *self.esp.lock().unwrap() = Some(esp.clone());
     }
+
+    fn answer_detect(&self, answer: Result<DeviceFacts, String>) {
+        *self.detect_answer.lock().unwrap() = Some(answer);
+    }
 }
 
 impl FlashRunner for FakeRunner {
+    fn detect(&self, port: &str) -> Result<DeviceFacts, String> {
+        let closed = self
+            .esp
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|e| e.closed_by_pc());
+        self.detects
+            .lock()
+            .unwrap()
+            .push((port.to_string(), closed));
+        match self.detect_answer.lock().unwrap().clone() {
+            Some(answer) => answer,
+            None => Err("this build cannot read the chip of the board".to_string()),
+        }
+    }
+
     fn flash(
         &self,
         port: &str,
@@ -1529,6 +1559,604 @@ fn flashing_works_while_the_bridge_is_stopped_and_without_a_runner_it_says_so() 
         _ => None,
     });
     assert_eq!(last.unwrap().stage, FlashStage::Error);
+}
+
+// ------------------------------------------------- INFO, board, detection
+
+/// The two chips of the design's messages: a classic dual-core ESP32 and an ESP32-S3.
+fn facts(chip: &str, features: &[&str]) -> DeviceFacts {
+    DeviceFacts {
+        chip: chip.to_string(),
+        revision: Some((3, 1)),
+        flash_size: Some(4 << 20),
+        features: features.iter().map(|s| (*s).to_string()).collect(),
+        mac: Some("7c:bb:8a:13:d7:20".to_string()),
+        crystal_mhz: Some(40),
+    }
+}
+
+fn esp32_facts() -> DeviceFacts {
+    facts("esp32", &["WiFi", "BT", "Dual Core", "240MHz"])
+}
+
+fn s3_facts() -> DeviceFacts {
+    facts("esp32s3", &["WiFi", "BLE", "Dual Core", "240MHz"])
+}
+
+const S3_MESSAGE: &str =
+    "ESP32-S3 has Bluetooth LE only, not Bluetooth Classic, which a Switch Pro Controller needs. \
+Use a classic ESP32 board (ESP32-WROOM-32).";
+
+impl Rig {
+    /// A board that answers with `esp`'s script, on `COM5`, started and past its first INFO exchange.
+    fn board_with(&mut self, esp: FakeSerial) -> FakeSerial {
+        let esp = esp.attach(&self.clock);
+        self.plug_board("COM5", &esp);
+        esp
+    }
+
+    fn fresh_esp(&self) -> FakeSerial {
+        FakeSerial::new(self.clock.clone())
+    }
+
+    fn esp(&self) -> Option<bridge_core::state::EspState> {
+        self.state().esp
+    }
+}
+
+#[test]
+fn info_frame_sets_board_version_and_impl() {
+    use bridge_core::board::BoardSource;
+    // the C firmware 0.3.0 (the fake's default) ...
+    let mut rig = Rig::new();
+    let esp = rig.board("COM5");
+    rig.start();
+    assert!(rig.run_until(3.0, |r| r.esp().is_some_and(|e| e.info.is_some())));
+    let s = rig.state();
+    let e = s.esp.expect("esp");
+    let info = e.info.expect("info");
+    assert_eq!(
+        e.firmware.as_deref(),
+        Some("0.3.0"),
+        "the INFO version, no boot line seen"
+    );
+    assert_eq!(e.protocol, Some(2));
+    assert_eq!(info.implementation, Some("c"));
+    assert_eq!(info.board_id, "esp32-devkit");
+    assert_eq!(info.chip, "esp32");
+    assert_eq!(info.chip_revision.as_deref(), Some("v3.1"));
+    assert_eq!(info.bd_addr.as_deref(), Some("7C:BB:8A:13:D7:21"));
+    assert_eq!(info.build_tag, None, "a C build carries no tag");
+    let board = s.board.expect("board");
+    assert_eq!(
+        (board.id.as_str(), board.source, board.known),
+        ("esp32-devkit", BoardSource::Firmware, true)
+    );
+    assert_eq!(board.name, "ESP32 DevKit (ESP32-WROOM-32)");
+    assert!(
+        rig.has_log(
+            "firmware: C 0.3.0, board esp32-devkit, ESP32 v3.1, BD address 7C:BB:8A:13:D7:21"
+        ),
+        "{:?}",
+        rig.logs()
+    );
+    assert_eq!(esp.info_requests(), 1, "one request, answered at once");
+    assert!(!rig.has_log("legacy"), "{:?}", rig.logs());
+
+    // ... and the Rust firmware 0.4.0 with its build tag
+    let mut rig = Rig::new();
+    let esp = rig.fresh_esp().rust_firmware();
+    rig.board_with(esp);
+    rig.start();
+    assert!(rig.run_until(3.0, |r| r.esp().is_some_and(|e| e.info.is_some())));
+    let e = rig.esp().unwrap();
+    let info = e.info.unwrap();
+    assert_eq!(e.firmware.as_deref(), Some("0.4.0"));
+    assert_eq!(info.implementation, Some("rust"));
+    assert_eq!(info.build_tag.as_deref(), Some("8950b84"));
+    assert!(rig.has_log("firmware: Rust 0.4.0 (8950b84), board esp32-devkit"));
+}
+
+#[test]
+fn an_info_of_a_board_this_app_does_not_know_is_shown_as_it_is() {
+    use bridge_core::board::BoardSource;
+    let mut rig = Rig::new();
+    let esp = rig.fresh_esp().with_info(FakeInfo {
+        board_id: "future-board".to_string(),
+        ..FakeInfo::c_030()
+    });
+    rig.board_with(esp);
+    rig.start();
+    assert!(rig.run_until(3.0, |r| r.esp().is_some_and(|e| e.info.is_some())));
+    let board = rig.state().board.unwrap();
+    assert_eq!(
+        (
+            board.id.as_str(),
+            board.name.as_str(),
+            board.source,
+            board.known
+        ),
+        ("future-board", "future-board", BoardSource::Firmware, false)
+    );
+}
+
+#[test]
+fn legacy_firmware_without_info_assumes_esp32_devkit() {
+    use bridge_core::board::BoardSource;
+    let mut rig = Rig::new();
+    let esp = rig.fresh_esp().legacy();
+    rig.board_with(esp.clone());
+    rig.start();
+    assert!(rig.run_until(3.0, |r| r.phase() == Phase::Ready));
+    let ready_at = rig.clock.now();
+    // nothing is decided before the third request has had its half second
+    assert!(rig.state().esp.unwrap().protocol.is_none());
+    assert!(rig.run_until(3.0, |r| r.esp().is_some_and(|e| e.protocol == Some(1))));
+    let decided = rig.clock.now() - ready_at;
+    assert!(
+        (1.2..=1.7).contains(&decided),
+        "legacy after 1.5 s of asking, got {decided}"
+    );
+    let times: Vec<f64> = esp
+        .frames_of(T_COMMAND)
+        .iter()
+        .filter(|f| f.payload == [CMD_INFO])
+        .map(|f| f.time())
+        .collect();
+    assert_eq!(times.len(), 3, "three requests, 0.5 s apart: {times:?}");
+    assert!(near(times[1] - times[0], 0.5, 0.03) && near(times[2] - times[1], 0.5, 0.03));
+
+    let s = rig.state();
+    assert!(s.esp.as_ref().unwrap().info.is_none());
+    let board = s.board.expect("a guess is made");
+    assert_eq!(
+        (board.id.as_str(), board.source),
+        ("esp32-devkit", BoardSource::Assumed)
+    );
+    assert!(rig.has_log("legacy firmware (protocol 1)"));
+    // the version still comes from the boot LOG, when the app sees one
+    assert_eq!(s.esp.unwrap().firmware, None);
+    esp.send_log("procon-bridge 0.2.0 boot, reset reason 1");
+    rig.run(0.3);
+    assert_eq!(rig.esp().unwrap().firmware.as_deref(), Some("0.2.0"));
+    rig.run(3.0);
+    assert_eq!(esp.info_requests(), 3, "it is not asked again");
+}
+
+#[test]
+fn unknown_command_reply_of_legacy_firmware_is_not_shown() {
+    let mut rig = Rig::new();
+    let esp = rig.fresh_esp().legacy();
+    rig.board_with(esp.clone());
+    rig.start();
+    assert!(rig.run_until(4.0, |r| r.esp().is_some_and(|e| e.protocol == Some(1))));
+    assert_eq!(esp.info_requests(), 3);
+    assert!(
+        !rig.logs()
+            .iter()
+            .any(|l| l.contains("command: unknown 0x03")),
+        "the app asked for it: {:?}",
+        rig.logs()
+    );
+    // any other word of the firmware's is still the user's to read
+    esp.send_log("command: unknown 0x7F");
+    rig.run(0.3);
+    assert!(rig.has_log("command: unknown 0x7F"));
+    let events: Vec<String> = rig
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            BridgeEvent::Log(lines) => Some(lines),
+            _ => None,
+        })
+        .flatten()
+        .map(|l| l.text)
+        .collect();
+    assert!(
+        !events.iter().any(|l| l.contains("unknown 0x03")),
+        "nor in the events to the page: {events:?}"
+    );
+}
+
+#[test]
+fn a_firmware_that_answers_late_is_not_stuck_as_legacy() {
+    use bridge_core::board::BoardSource;
+    let mut rig = Rig::new();
+    let esp = rig.fresh_esp().legacy();
+    rig.board_with(esp.clone());
+    rig.start();
+    assert!(rig.run_until(4.0, |r| r.esp().is_some_and(|e| e.protocol == Some(1))));
+    // it was only slow: an INFO arrives after the verdict
+    esp.script(|s| s.info = Some(FakeInfo::rust_040()));
+    esp.send_boot_info();
+    assert!(rig.run_until(1.0, |r| r.esp().is_some_and(|e| e.protocol == Some(2))));
+    let s = rig.state();
+    assert_eq!(s.esp.unwrap().firmware.as_deref(), Some("0.4.0"));
+    assert_eq!(s.board.unwrap().source, BoardSource::Firmware);
+}
+
+#[test]
+fn a_boot_info_that_came_first_means_no_request_at_all() {
+    let mut rig = Rig::new();
+    let esp = rig.fresh_esp().boots_in(0.3);
+    rig.board_with(esp.clone());
+    // the firmware sends INFO at boot, before its first STATUS (the app had the port open then)
+    esp.send_boot_info();
+    rig.start();
+    assert!(rig.run_until(3.0, |r| r.phase() == Phase::Ready));
+    rig.run(2.0);
+    assert_eq!(esp.info_requests(), 0, "{:?}", esp.frames_of(T_COMMAND));
+    let e = rig.esp().unwrap();
+    assert_eq!(e.firmware.as_deref(), Some("0.3.0"));
+    assert_eq!(e.protocol, Some(2));
+}
+
+#[test]
+fn a_first_boot_without_a_bd_address_is_asked_again_later() {
+    let zero = FakeInfo {
+        bd_addr: [0; 6],
+        ..FakeInfo::c_030()
+    };
+    // by the clock: 2 s, then 4 s, then 8 s after each answer, and no more
+    let mut rig = Rig::new();
+    let esp = rig.fresh_esp().with_info(zero.clone()).state(1, 0);
+    rig.board_with(esp.clone());
+    rig.start();
+    assert!(rig.run_until(3.0, |r| r.esp().is_some_and(|e| e.info.is_some())));
+    assert_eq!(rig.esp().unwrap().info.unwrap().bd_addr, None);
+    assert!(rig.has_log("BD address not known yet"));
+    rig.run(1.0);
+    assert_eq!(esp.info_requests(), 1, "not yet");
+    // Bluetooth starts and the address appears
+    esp.script(|s| s.info.as_mut().unwrap().bd_addr = FakeInfo::c_030().bd_addr);
+    assert!(rig.run_until(3.0, |r| r
+        .esp()
+        .and_then(|e| e.info)
+        .is_some_and(|i| i.bd_addr.is_some())));
+    assert_eq!(esp.info_requests(), 2);
+    rig.run(20.0);
+    assert_eq!(esp.info_requests(), 2, "a known address is final");
+    assert!(rig.has_log("BD address 7C:BB:8A:13:D7:21"));
+
+    // an address that never comes: three more requests, not an endless stream
+    let mut rig = Rig::new();
+    let esp = rig.fresh_esp().with_info(zero).state(1, 0);
+    rig.board_with(esp.clone());
+    rig.start();
+    rig.run(40.0);
+    assert_eq!(esp.info_requests(), 1 + 3);
+}
+
+#[test]
+fn a_status_past_pairing_asks_for_the_missing_bd_address_at_once() {
+    let zero = FakeInfo {
+        bd_addr: [0; 6],
+        ..FakeInfo::c_030()
+    };
+    let mut rig = Rig::new();
+    // status_period None: only the STATUS frames the test sends
+    let esp = rig.fresh_esp().with_info(zero).state(1, 0);
+    esp.script(|s| s.status_period = None);
+    rig.board_with(esp.clone());
+    rig.start();
+    assert!(rig.run_until(3.0, |r| r.esp().is_some_and(|e| e.info.is_some())));
+    assert_eq!(esp.info_requests(), 1);
+    esp.script(|s| s.info.as_mut().unwrap().bd_addr = FakeInfo::c_030().bd_addr);
+    esp.send_status(1, 0);
+    rig.run(0.3);
+    assert_eq!(esp.info_requests(), 1, "pairing is not far enough");
+    esp.send_status(2, 0);
+    assert!(rig.run_until(0.5, |_| esp.info_requests() == 2));
+    assert!(rig.run_until(0.5, |r| r
+        .esp()
+        .and_then(|e| e.info)
+        .is_some_and(|i| i.bd_addr.is_some())));
+}
+
+#[test]
+fn version_is_known_after_flash_without_a_boot_line() {
+    let runner = FakeRunner::new(false);
+    let mut rig = Rig::with(
+        Settings::default(),
+        BridgeOptions::default(),
+        Some(runner.clone()),
+    );
+    let esp = rig.board("COM5");
+    runner.set_esp(&esp);
+    rig.start();
+    assert!(rig.run_until(3.0, |r| r
+        .esp()
+        .is_some_and(|e| e.firmware.as_deref() == Some("0.3.0"))));
+
+    rig.cmd(Command::Flash(FlashJob::new(
+        "bundled".to_string(),
+        "bundled 0.4.0",
+    )));
+    // the new image: Rust 0.4.0. The board never prints its boot line while the app has the port closed.
+    esp.script(|s| s.info = Some(FakeInfo::rust_040()));
+    assert_eq!(rig.phase(), Phase::Flashing);
+    assert!(rig.run_until(3.0, |r| r.phase() != Phase::Flashing));
+    // after the flash the old answer is gone until the new firmware says its own
+    assert!(rig.run_until(8.0, |r| r
+        .esp()
+        .is_some_and(|e| e.firmware.as_deref() == Some("0.4.0"))));
+    let e = rig.esp().unwrap();
+    assert_eq!(e.info.unwrap().implementation, Some("rust"));
+    assert!(
+        !rig.logs()
+            .iter()
+            .any(|l| l.contains("procon-bridge ") && l.contains("boot")),
+        "the version came from INFO, not from a boot line: {:?}",
+        rig.logs()
+    );
+    assert_eq!(
+        esp.info_requests(),
+        2,
+        "one per link: before and after the flash"
+    );
+    assert_eq!(rig.links.open_count("COM5"), 2);
+}
+
+#[test]
+fn the_board_override_wins_and_an_unknown_id_is_ignored() {
+    use bridge_core::board::BoardSource;
+    let mut rig = Rig::new();
+    rig.board("COM5");
+    rig.start();
+    assert!(rig.run_until(3.0, |r| r.esp().is_some_and(|e| e.info.is_some())));
+    let src = |r: &Rig| r.state().board.map(|b| (b.id, b.source));
+    assert_eq!(
+        src(&rig),
+        Some(("esp32-devkit".to_string(), BoardSource::Firmware))
+    );
+    rig.cmd(Command::SelectBoard(Some("esp32-devkit".into())));
+    assert_eq!(
+        src(&rig),
+        Some(("esp32-devkit".to_string(), BoardSource::Override))
+    );
+    assert_eq!(
+        rig.sup.settings().devices.board.as_deref(),
+        Some("esp32-devkit")
+    );
+    let saved = rig.events().into_iter().rev().find_map(|e| match e {
+        BridgeEvent::Settings(s) => Some(s),
+        _ => None,
+    });
+    assert_eq!(
+        saved.unwrap().devices.board.as_deref(),
+        Some("esp32-devkit"),
+        "the shell is told"
+    );
+    // an id the registry does not offer is no override
+    rig.cmd(Command::SelectBoard(Some("no-such-board".into())));
+    assert_eq!(rig.sup.settings().devices.board, None);
+    assert_eq!(src(&rig).unwrap().1, BoardSource::Firmware);
+    rig.cmd(Command::SelectBoard(Some("esp32-devkit".into())));
+    rig.cmd(Command::SelectBoard(None));
+    assert_eq!(
+        src(&rig).unwrap().1,
+        BoardSource::Firmware,
+        "automatic again"
+    );
+}
+
+#[test]
+fn a_saved_override_is_the_board_before_anything_ran() {
+    use bridge_core::board::BoardSource;
+    let mut settings = Settings::default();
+    settings.devices.board = Some("esp32-devkit".into());
+    let rig = Rig::with(settings, BridgeOptions::default(), None);
+    let board = rig.state().board.expect("board");
+    assert_eq!(
+        (board.id.as_str(), board.source),
+        ("esp32-devkit", BoardSource::Override)
+    );
+    // without one, a stopped bridge with no port listed knows nothing
+    assert_eq!(Rig::new().state().board, None);
+}
+
+#[test]
+fn a_blank_board_is_the_only_board_that_uses_its_usb_chip_until_the_chip_is_read() {
+    use bridge_core::board::{BoardSource, DetectStatus};
+    let runner = FakeRunner::new(false);
+    runner.answer_detect(Ok(esp32_facts()));
+    let mut rig = Rig::with(
+        Settings::default(),
+        BridgeOptions::default(),
+        Some(runner.clone()),
+    );
+    // a board with no bridge firmware: it never says a byte
+    let esp = rig.fresh_esp().silent();
+    rig.board_with(esp.clone());
+    runner.set_esp(&esp);
+    rig.start();
+    assert!(rig.run_until(3.0, |r| r.phase() == Phase::LinkOpen));
+    let board = rig.state().board.expect("a guess from the CP210x");
+    assert_eq!(
+        (board.id.as_str(), board.source),
+        ("esp32-devkit", BoardSource::Assumed)
+    );
+    assert_eq!(rig.state().detect.status, DetectStatus::Idle);
+
+    rig.cmd(Command::DetectBoard);
+    assert_eq!(rig.phase(), Phase::Detecting);
+    assert_eq!(rig.state().detect.status, DetectStatus::Running);
+    assert!(rig.state().esp.is_none(), "the port is released");
+    assert!(
+        rig.run_until(2.0, |r| r.state().detect.status == DetectStatus::Found),
+        "{:?}",
+        rig.state().detect
+    );
+    let calls = runner.detects.lock().unwrap().clone();
+    assert_eq!(
+        calls,
+        [("COM5".to_string(), true)],
+        "read with the port closed"
+    );
+    let s = rig.state();
+    let board = s.board.expect("board");
+    assert_eq!(
+        (board.id.as_str(), board.source),
+        ("esp32-devkit", BoardSource::Detected),
+        "measured, no longer a guess"
+    );
+    let facts = s.detect.facts.expect("facts");
+    assert_eq!(facts.summary, "ESP32 v3.1, 4MB, 2 cores");
+    assert_eq!(facts.mac.as_deref(), Some("7c:bb:8a:13:d7:20"));
+    assert_eq!(s.detect.candidates.len(), 1);
+    assert!(rig.has_log("detect board: ESP32 v3.1, 4MB, 2 cores on COM5"));
+    assert!(rig.has_log("detect board: fits esp32-devkit"));
+    // the board restarted: the bridge opens the port again by itself
+    assert!(rig.run_until(5.0, |r| r.phase() == Phase::LinkOpen));
+    assert_eq!(rig.links.open_count("COM5"), 2);
+    assert_eq!(
+        rig.state().board.unwrap().source,
+        BoardSource::Detected,
+        "the reading holds across the reopen"
+    );
+}
+
+#[test]
+fn detect_reports_unsupported_chip_message() {
+    use bridge_core::board::DetectStatus;
+    let runner = FakeRunner::new(false);
+    runner.answer_detect(Ok(s3_facts()));
+    let mut rig = Rig::with(
+        Settings::default(),
+        BridgeOptions::default(),
+        Some(runner.clone()),
+    );
+    let esp = rig.fresh_esp().silent();
+    rig.board_with(esp.clone());
+    runner.set_esp(&esp);
+    rig.start();
+    assert!(rig.run_until(3.0, |r| r.phase() == Phase::LinkOpen));
+    assert!(rig.state().board.is_some(), "the USB chip made a guess");
+
+    rig.cmd(Command::DetectBoard);
+    assert!(rig.run_until(2.0, |r| r.state().detect.status
+        == DetectStatus::Unsupported));
+    let s = rig.state();
+    assert_eq!(s.detect.message.as_deref(), Some(S3_MESSAGE));
+    assert_eq!(
+        s.detect.facts.unwrap().summary,
+        "ESP32-S3 v3.1, 4MB, 2 cores"
+    );
+    assert!(s.detect.candidates.is_empty());
+    assert_eq!(
+        s.board, None,
+        "the chip was read: no board, and no guess from the USB chip"
+    );
+    assert!(rig.has_log(&format!("detect board: {S3_MESSAGE}")));
+
+    // the single-core ESP32 and the eFuse case have their own sentences
+    runner.answer_detect(Ok(facts("esp32", &["WiFi", "BT", "Single Core", "160MHz"])));
+    rig.cmd(Command::DetectBoard);
+    assert!(rig.run_until(2.0, |r| r.state().detect.status
+        == DetectStatus::Unsupported
+        && r.state()
+            .detect
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("single-core"))));
+}
+
+#[test]
+fn a_firmware_that_names_its_board_beats_a_detection_that_refused_the_chip() {
+    use bridge_core::board::{BoardSource, DetectStatus};
+    let runner = FakeRunner::new(false);
+    runner.answer_detect(Ok(s3_facts()));
+    let mut rig = Rig::with(
+        Settings::default(),
+        BridgeOptions::default(),
+        Some(runner.clone()),
+    );
+    let esp = rig.board("COM5");
+    runner.set_esp(&esp);
+    rig.start();
+    assert!(rig.run_until(3.0, |r| r.esp().is_some_and(|e| e.info.is_some())));
+    rig.cmd(Command::DetectBoard);
+    assert!(rig.run_until(2.0, |r| r.state().detect.status
+        == DetectStatus::Unsupported));
+    // the board restarts into its firmware; its INFO is the truth
+    assert!(rig.run_until(8.0, |r| r.esp().is_some_and(|e| e.info.is_some())));
+    assert_eq!(rig.state().board.unwrap().source, BoardSource::Firmware);
+}
+
+#[test]
+fn detect_fails_with_a_sentence_when_the_chip_cannot_be_read_or_no_runner_exists() {
+    use bridge_core::board::DetectStatus;
+    let runner = FakeRunner::new(false);
+    runner.answer_detect(Err(
+        "Failed to connect to the ESP32 ROM bootloader. Hold BOOT, tap EN, release BOOT, then Retry."
+            .to_string(),
+    ));
+    let mut rig = Rig::with(
+        Settings::default(),
+        BridgeOptions::default(),
+        Some(runner.clone()),
+    );
+    let esp = rig.board("COM5");
+    runner.set_esp(&esp);
+    rig.start();
+    assert!(rig.run_until(3.0, |r| r.phase() == Phase::Ready));
+    rig.cmd(Command::DetectBoard);
+    assert!(rig.run_until(2.0, |r| r.state().detect.status == DetectStatus::Failed));
+    let d = rig.state().detect;
+    assert!(d.message.unwrap().contains("Hold BOOT"));
+    assert!(d.facts.is_none());
+    assert!(rig.has_log("detect board failed:"));
+    assert!(
+        rig.run_until(8.0, |r| r.phase() == Phase::Ready),
+        "the bridge recovers by itself"
+    );
+
+    // a build without a flasher
+    let mut rig = Rig::new();
+    rig.board("COM5");
+    rig.cmd(Command::DetectBoard);
+    let d = rig.state().detect;
+    assert_eq!(d.status, DetectStatus::Failed);
+    assert!(d.message.unwrap().contains("cannot read the chip"));
+}
+
+#[test]
+fn detecting_works_while_the_bridge_is_stopped_and_stop_and_flash_wait_for_it() {
+    use bridge_core::board::DetectStatus;
+    let runner = FakeRunner::new(false);
+    runner.answer_detect(Ok(esp32_facts()));
+    let mut rig = Rig::with(
+        Settings::default(),
+        BridgeOptions::default(),
+        Some(runner.clone()),
+    );
+    let esp = rig.board("COM5");
+    runner.set_esp(&esp);
+    rig.cmd(Command::DetectBoard);
+    assert_eq!(rig.phase(), Phase::Detecting);
+    // nothing else may use the port meanwhile
+    rig.cmd(Command::Flash(FlashJob::new("x".to_string(), "x")));
+    let last = rig.events().into_iter().rev().find_map(|e| match e {
+        BridgeEvent::Flash(p) => Some(p),
+        _ => None,
+    });
+    assert_eq!(last.unwrap().stage, FlashStage::Error);
+    assert!(runner.calls.lock().unwrap().is_empty());
+    rig.cmd(Command::Start);
+    assert!(!rig.state().running, "Start waits for the reading");
+    assert!(rig.run_until(2.0, |r| r.state().detect.status == DetectStatus::Found));
+    assert_eq!(rig.phase(), Phase::Stopped);
+    assert_eq!(
+        rig.links.open_count("COM5"),
+        0,
+        "the bridge never opened the port"
+    );
+    // another port: what was read on COM5 says nothing about it
+    let other = rig.fresh_esp();
+    rig.ports.plug(FakePorts::cp210x("COM7"));
+    rig.links.attach("COM7", &other);
+    rig.cmd(Command::SelectPort(Some("COM7".into())));
+    assert_eq!(rig.state().detect.status, DetectStatus::Idle);
 }
 
 // -------------------------------------------------------------- no serial

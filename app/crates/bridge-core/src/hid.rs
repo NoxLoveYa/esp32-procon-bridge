@@ -1,5 +1,5 @@
 //! Pad discovery, opening and setup on hidapi. Port of `PadSource` and the HID half of `find_pads` in
-//! `pc/bridge.py`.
+//! the Python bridge.
 //!
 //! The supervisor does all of this on its own thread (opening a HID device and reading calibration can take
 //! tens of milliseconds) and hands the result to `bridge-input` as `Handoff::Pad(port, setup)`. The pump

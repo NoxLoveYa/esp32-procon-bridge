@@ -2,14 +2,11 @@
 //! be written agrees with the fixed layout (NVS where we protect it, the app fits `factory`).
 
 use crate::error::FlashError;
-use crate::layout::{APP_OFFSET, MIN_FLASH_SIZE, NVS_OFFSET, NVS_SIZE, PARTITION_ENTRY_MAGIC};
+use crate::layout::{BoardLayout, PARTITION_ENTRY_MAGIC};
 
 const ENTRY_LEN: usize = 32;
 const MD5_MAGIC: [u8; 2] = [0xEB, 0xEB];
 const TYPE_APP: u8 = 0x00;
-const TYPE_DATA: u8 = 0x01;
-const SUBTYPE_APP_FACTORY: u8 = 0x00;
-const SUBTYPE_DATA_NVS: u8 = 0x02;
 
 /// One entry of the table.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,44 +51,62 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<PartitionEntry>, FlashError> {
     Ok(entries)
 }
 
-/// The table must keep `nvs` at 0x9000 (0x6000) and `factory` at 0x10000 with room for the app.
-pub fn check_layout(table: &[u8], app_len: usize) -> Result<(), FlashError> {
+/// The table must keep every protected partition of the board (`nvs`, `phy_init`) where the board
+/// file says, and the app partition at the board's offset with room for the app.
+pub fn check_layout(table: &[u8], app_len: usize, layout: &BoardLayout) -> Result<(), FlashError> {
     let entries = parse(table)?;
-    let nvs = entries
-        .iter()
-        .find(|e| e.kind == TYPE_DATA && e.subtype == SUBTYPE_DATA_NVS)
-        .ok_or_else(|| FlashError::BadImage("partition table has no nvs partition".into()))?;
-    if nvs.offset != NVS_OFFSET || nvs.size != NVS_SIZE {
-        return Err(FlashError::BadImage(format!(
-            "partition table puts nvs at {:#x} (size {:#x}), expected {:#x} (size {:#x}): \
-             the pairing would not be protected",
-            nvs.offset, nvs.size, NVS_OFFSET, NVS_SIZE
-        )));
+    let bad = |msg: String| Err(FlashError::BadImage(msg));
+    for (name, region) in layout.protected() {
+        let Some(entry) = entries.iter().find(|e| &e.label == name) else {
+            return bad(format!(
+                "partition table has no {name} partition, board {:?} keeps it at {:#x}",
+                layout.id(),
+                region.start
+            ));
+        };
+        if entry.offset != region.start || entry.size != region.len() {
+            let why = if name == layout.nvs_name() {
+                ": the pairing would not be protected"
+            } else {
+                ""
+            };
+            return bad(format!(
+                "partition table puts {name} at {:#x} (size {:#x}), board {:?} expects {:#x} (size {:#x}){why}",
+                entry.offset,
+                entry.size,
+                layout.id(),
+                region.start,
+                region.len()
+            ));
+        }
     }
-    let factory = entries
-        .iter()
-        .find(|e| e.kind == TYPE_APP && e.subtype == SUBTYPE_APP_FACTORY)
-        .ok_or_else(|| FlashError::BadImage("partition table has no factory app".into()))?;
-    if factory.offset != APP_OFFSET {
-        return Err(FlashError::BadImage(format!(
-            "partition table puts factory at {:#x}, expected {:#x}",
-            factory.offset, APP_OFFSET
-        )));
-    }
-    if u64::from(factory.offset) + u64::from(factory.size) > u64::from(MIN_FLASH_SIZE) {
-        return Err(FlashError::BadImage(
-            "factory partition does not fit in 4 MB".into(),
+    let app_name = layout.app_name();
+    let Some(app) = entries.iter().find(|e| e.label == app_name) else {
+        return bad(format!("partition table has no {app_name} app partition"));
+    };
+    let region = layout.region(crate::layout::ImageKind::App);
+    if app.kind != TYPE_APP || app.offset != region.start {
+        return bad(format!(
+            "partition table puts {app_name} at {:#x}, board {:?} expects the app at {:#x}",
+            app.offset,
+            layout.id(),
+            region.start
         ));
     }
-    if app_len as u64 > u64::from(factory.size) {
-        return Err(FlashError::BadImage(format!(
-            "app image is {app_len} bytes, the factory partition holds {}",
-            factory.size
-        )));
+    if u64::from(app.offset) + u64::from(app.size) > u64::from(layout.min_flash()) {
+        return bad(format!(
+            "{app_name} partition does not fit in {}",
+            layout.board().flash.min_size
+        ));
+    }
+    if app_len as u64 > u64::from(app.size) {
+        return bad(format!(
+            "app image is {app_len} bytes, the {app_name} partition holds {}",
+            app.size
+        ));
     }
     Ok(())
 }
-
 /// Build a table in tests: `(type, subtype, offset, size, label)`.
 #[cfg(test)]
 pub(crate) fn build_for_test(entries: &[(u8, u8, u32, u32, &str)]) -> Vec<u8> {
@@ -116,6 +131,10 @@ pub(crate) fn build_for_test(entries: &[(u8, u8, u32, u32, &str)]) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    fn layout() -> BoardLayout {
+        BoardLayout::for_board("esp32-devkit").unwrap()
+    }
+
     fn bridge_table() -> Vec<u8> {
         build_for_test(&[
             (1, 2, 0x9000, 0x6000, "nvs"),
@@ -134,34 +153,66 @@ mod tests {
 
     #[test]
     fn accepts_the_bridge_layout() {
-        check_layout(&bridge_table(), 0x1000).unwrap();
-        check_layout(&bridge_table(), 0x18_0000).unwrap();
+        check_layout(&bridge_table(), 0x1000, &layout()).unwrap();
+        check_layout(&bridge_table(), 0x18_0000, &layout()).unwrap();
     }
 
     #[test]
     fn rejects_an_app_larger_than_factory() {
-        let err = check_layout(&bridge_table(), 0x18_0001).unwrap_err();
+        let err = check_layout(&bridge_table(), 0x18_0001, &layout()).unwrap_err();
         assert_eq!(err.kind(), "bad-image");
     }
 
     #[test]
-    fn rejects_a_moved_nvs() {
+    fn rejects_a_moved_nvs_and_a_moved_phy_init() {
         let table = build_for_test(&[
             (1, 2, 0xA000, 0x6000, "nvs"),
+            (1, 1, 0xF000, 0x1000, "phy_init"),
             (0, 0, 0x10000, 0x18_0000, "factory"),
         ]);
-        assert!(check_layout(&table, 1).is_err());
+        let err = check_layout(&table, 1, &layout()).unwrap_err();
+        assert!(
+            err.to_string().contains("pairing would not be protected"),
+            "{err}"
+        );
+
+        let table = build_for_test(&[
+            (1, 2, 0x9000, 0x6000, "nvs"),
+            (1, 1, 0xE000, 0x1000, "phy_init"),
+            (0, 0, 0x10000, 0x18_0000, "factory"),
+        ]);
+        assert!(check_layout(&table, 1, &layout()).is_err());
     }
 
     #[test]
-    fn rejects_a_moved_factory_and_a_missing_nvs() {
+    fn rejects_a_moved_factory_and_a_missing_partition() {
         let moved = build_for_test(&[
             (1, 2, 0x9000, 0x6000, "nvs"),
+            (1, 1, 0xF000, 0x1000, "phy_init"),
             (0, 0, 0x20000, 0x10_0000, "factory"),
         ]);
-        assert!(check_layout(&moved, 1).is_err());
-        let no_nvs = build_for_test(&[(0, 0, 0x10000, 0x18_0000, "factory")]);
-        assert!(check_layout(&no_nvs, 1).is_err());
+        assert!(check_layout(&moved, 1, &layout()).is_err());
+        let no_nvs = build_for_test(&[
+            (1, 1, 0xF000, 0x1000, "phy_init"),
+            (0, 0, 0x10000, 0x18_0000, "factory"),
+        ]);
+        let err = check_layout(&no_nvs, 1, &layout()).unwrap_err();
+        assert!(err.to_string().contains("no nvs partition"), "{err}");
+        let no_app = build_for_test(&[
+            (1, 2, 0x9000, 0x6000, "nvs"),
+            (1, 1, 0xF000, 0x1000, "phy_init"),
+        ]);
+        assert!(check_layout(&no_app, 1, &layout()).is_err());
+    }
+
+    #[test]
+    fn a_data_partition_named_like_the_app_is_not_the_app() {
+        let table = build_for_test(&[
+            (1, 2, 0x9000, 0x6000, "nvs"),
+            (1, 1, 0xF000, 0x1000, "phy_init"),
+            (1, 0x81, 0x10000, 0x18_0000, "factory"),
+        ]);
+        assert!(check_layout(&table, 1, &layout()).is_err());
     }
 
     #[test]

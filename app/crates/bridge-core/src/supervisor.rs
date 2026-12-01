@@ -31,11 +31,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender};
+use procon_boards::DeviceFacts;
 use procon_protocol::{
-    encode_command, encode_config, CFG_RESET, CMD_PAIR, CMD_STATUS, STATUS_NAMES,
+    encode_command, encode_config, CFG_RESET, CMD_INFO, CMD_PAIR, CMD_STATUS, STATUS_NAMES,
 };
 use rtrb::Consumer;
 
+use crate::board::{self, BoardChoice, BoardInputs, DetectView, Detected, EspInfo};
 use crate::discovery::{
     choose_port, pad_candidates, PadBus, PortChoice, PortEntry, PortInfo, PortLister,
     SerialportLister,
@@ -45,7 +47,8 @@ use crate::hid::{
     PadOpenOptions,
 };
 use crate::io::{
-    Clock, Handoff, HidPort, InputCtl, LinkShared, MonotonicClock, PadLost, RxEvent, StatusSnapshot,
+    Clock, Handoff, HidPort, InfoEvent, InputCtl, LinkShared, MonotonicClock, PadLost, RxEvent,
+    StatusSnapshot,
 };
 use crate::link::null::Null;
 use crate::link::{LinkCloser, LinkCounters, LinkOpener, OpenError, SystemLinkOpener};
@@ -80,6 +83,16 @@ pub const NO_FIRMWARE_AFTER: f64 = 10.0;
 pub const NO_FIRMWARE_RETRY: f64 = 5.0;
 /// Seconds to wait for the `cfg` LOG replies after the CONFIG frames (Python `CFG_REPLY_TIMEOUT`).
 pub const CFG_REPLY_TIMEOUT: f64 = 1.5;
+/// COMMAND 0x03 (request INFO) goes out when the first STATUS arrives, then this many times in all, this
+/// far apart. A firmware that has not answered 0.5 s after the last one is a legacy firmware (protocol 1,
+/// 0.2.x): `docs/V2-DESIGN.md` 4.3.
+pub const INFO_REQUESTS: u8 = 3;
+pub const INFO_RESEND: f64 = 0.5;
+/// An INFO with an all-zero BD address (a first boot: Bluetooth has not started yet) is asked for again after
+/// these many seconds, one request each; a STATUS in state 2 or more asks at once. The address is final then.
+pub const INFO_RECHECK: [f64; 3] = [2.0, 4.0, 8.0];
+/// What a legacy firmware logs for COMMAND 0x03. The app asked for it, so the user does not need to read it.
+const LEGACY_UNKNOWN_COMMAND: &str = "command: unknown 0x03";
 /// A `write-fails` problem stays shown this long after the last bad write.
 pub const WRITE_FAIL_HOLD: f64 = 5.0;
 /// The summary keeps at most this many measured values (intervals, PC times, round trips and STATS
@@ -257,6 +270,69 @@ struct LinkSlot {
     last_status: Option<(u8, u8)>,
     bad_seen: u64,
     write_fail_until: f64,
+    // INFO (protocol revision 2)
+    /// COMMAND 0x03 frames sent on this link.
+    info_sent: u8,
+    /// When the next request (or, after the last one, the "legacy" verdict) is due.
+    info_next: f64,
+    /// An INFO frame arrived on this link.
+    info_got: bool,
+    /// The firmware did not answer [`INFO_REQUESTS`] requests: protocol 1.
+    info_legacy: bool,
+    /// An INFO had an all-zero BD address: ask again at this time.
+    info_recheck: Option<f64>,
+    info_rechecks: usize,
+    bad_info_logged: bool,
+}
+
+impl LinkSlot {
+    fn new(
+        port: PortEntry,
+        null: bool,
+        shared: Arc<LinkShared>,
+        counters: Arc<LinkCounters>,
+        now: f64,
+    ) -> LinkSlot {
+        LinkSlot {
+            port,
+            null,
+            shared,
+            closer: None,
+            counters,
+            rx: None,
+            rx_events: None,
+            opened_at: now,
+            next_ask: f64::INFINITY,
+            ready: null,
+            outdated: false,
+            last_status: None,
+            bad_seen: 0,
+            write_fail_until: f64::NEG_INFINITY,
+            info_sent: 0,
+            info_next: f64::INFINITY,
+            info_got: false,
+            info_legacy: false,
+            info_recheck: None,
+            info_rechecks: 0,
+            bad_info_logged: false,
+        }
+    }
+}
+
+/// What the app knows of the board behind a port. It outlives the link (a flash, a reset, a hot-plug of the
+/// same port) and starts over for another port.
+#[derive(Default)]
+struct Identity {
+    /// The port the facts below belong to.
+    port: Option<String>,
+    /// The last INFO, as the page shows it.
+    info: Option<EspInfo>,
+    /// The firmware did not answer INFO (protocol 1).
+    legacy: bool,
+    /// The last chip detection on this port.
+    detected: Option<Detected>,
+    /// What "Detect board" shows: running, found, unsupported, failed.
+    detect: Option<DetectView>,
 }
 
 /// CONFIG frames sent and what the firmware answered.
@@ -289,6 +365,8 @@ enum Msg {
     ListDevices(Sender<Candidates>),
     FlashProgress(FlashProgress),
     FlashDone(Result<(), String>),
+    /// The chip detection of a port ended.
+    DetectDone(String, Result<DeviceFacts, String>),
 }
 
 /// State shared with the [`Bridge`] handle: the last published state and the log ring.
@@ -340,9 +418,12 @@ pub struct Supervisor {
     link: Option<LinkSlot>,
     link_problem: Option<LinkProblem>,
     firmware: Option<String>,
+    identity: Identity,
     pairing: Pairing,
     cfg: ConfigTrack,
     flashing: bool,
+    /// espflash is reading the chip: the port is released.
+    detecting: bool,
 
     // telemetry
     stats: LatencyStats,
@@ -416,9 +497,11 @@ impl Supervisor {
             link: None,
             link_problem: None,
             firmware: None,
+            identity: Identity::default(),
             pairing: Pairing::new(opts.pair_retry),
             cfg: ConfigTrack::default(),
             flashing: false,
+            detecting: false,
             stats: LatencyStats::new(),
             bad_closed: 0,
             bad_offset: 0,
@@ -546,6 +629,8 @@ impl Supervisor {
             Command::Stop => {
                 if self.flashing {
                     self.log("bridge: stop ignored while the firmware is being flashed");
+                } else if self.detecting {
+                    self.log("bridge: stop ignored while the board is being read");
                 } else {
                     self.stop();
                 }
@@ -567,6 +652,8 @@ impl Supervisor {
             Command::ResetEspConfig => self.reset_esp_config(),
             Command::SelectPort(p) => self.select_port(p, now),
             Command::SelectPad(p) => self.select_pad(p, now),
+            Command::SelectBoard(b) => self.select_board(b),
+            Command::DetectBoard => self.start_detect(),
             Command::DevicesChanged => {
                 self.rescan_until = now + RESCAN_WINDOW;
                 self.next_pad_search = now;
@@ -604,12 +691,17 @@ impl Supervisor {
             }
             Msg::FlashProgress(p) => self.emit(BridgeEvent::Flash(p)),
             Msg::FlashDone(r) => self.flash_done(r),
+            Msg::DetectDone(port, r) => self.detect_done(port, r),
         }
         false
     }
 
     fn start(&mut self, now: f64) {
         if self.running || self.flashing {
+            return;
+        }
+        if self.detecting {
+            self.log("bridge: start ignored while the board is being read");
             return;
         }
         self.error = None;
@@ -741,9 +833,26 @@ impl Supervisor {
     }
 
     fn select_port(&mut self, port: Option<String>, now: f64) {
+        // What was learned of the board on another port says nothing about this one.
+        if port.as_ref().is_some_and(|p| {
+            self.identity
+                .port
+                .as_ref()
+                .is_some_and(|known| !known.eq_ignore_ascii_case(p))
+        }) {
+            self.identity = Identity::default();
+            self.firmware = None;
+        }
         self.settings.devices.port = port;
         self.emit(BridgeEvent::Settings(Box::new(self.settings.clone())));
         self.reselect_port(now);
+    }
+
+    /// The board override. The shell has checked the id against the registry; an id it let through that the
+    /// registry does not offer is ignored (no override), as the settings loader does.
+    fn select_board(&mut self, board: Option<String>) {
+        self.settings.devices.board = board.filter(|id| board::is_offered(id));
+        self.emit(BridgeEvent::Settings(Box::new(self.settings.clone())));
     }
 
     fn select_pad(&mut self, pad: Option<String>, now: f64) {
@@ -1068,8 +1177,8 @@ impl Supervisor {
             return;
         }
         self.log("no serial port: INPUT frames are encoded and dropped (--no-serial)");
-        self.link = Some(LinkSlot {
-            port: PortEntry {
+        self.link = Some(LinkSlot::new(
+            PortEntry {
                 name: "(no serial)".to_string(),
                 vid: None,
                 pid: None,
@@ -1077,20 +1186,11 @@ impl Supervisor {
                 manufacturer: None,
                 product: None,
             },
-            null: true,
+            true,
             shared,
-            closer: None,
-            counters: Arc::new(LinkCounters::new()),
-            rx: None,
-            rx_events: None,
-            opened_at: now,
-            next_ask: f64::INFINITY,
-            ready: true,
-            outdated: false,
-            last_status: None,
-            bad_seen: 0,
-            write_fail_until: f64::NEG_INFINITY,
-        });
+            Arc::new(LinkCounters::new()),
+            now,
+        ));
     }
 
     fn attach_link(&mut self, opened: crate::link::OpenedLink, port: PortEntry, now: f64) {
@@ -1135,23 +1235,28 @@ impl Supervisor {
         ));
         self.link_problem = None;
         self.cfg = ConfigTrack::default();
-        self.link = Some(LinkSlot {
-            port,
-            null: false,
-            shared,
-            closer: Some(closer),
-            counters,
-            rx: Some(rx),
-            rx_events: Some(events),
-            opened_at: now,
-            // the first request goes out below (Python `_wait_link` always sends one after the open)
-            next_ask: now + crate::pairing::PAIR_RESEND,
-            ready: false,
-            outdated: false,
-            last_status: None,
-            bad_seen: 0,
-            write_fail_until: f64::NEG_INFINITY,
-        });
+        // What was learned of a board on another port says nothing about this one.
+        if self
+            .identity
+            .port
+            .as_ref()
+            .is_none_or(|known| !known.eq_ignore_ascii_case(&port.name))
+        {
+            self.identity = Identity {
+                port: Some(port.name.clone()),
+                ..Identity::default()
+            };
+            self.firmware = None;
+        }
+        // A new link asks again: the board behind a port can be another one (unplugged, replugged, reflashed).
+        self.identity.info = None;
+        let mut slot = LinkSlot::new(port, false, shared, counters, now);
+        slot.closer = Some(closer);
+        slot.rx = Some(rx);
+        slot.rx_events = Some(events);
+        // the first request goes out below (Python `_wait_link` always sends one after the open)
+        slot.next_ask = now + crate::pairing::PAIR_RESEND;
+        self.link = Some(slot);
         self.send_frame(&encode_command(CMD_STATUS));
     }
 
@@ -1253,7 +1358,8 @@ impl Supervisor {
             if self.pad.is_none() && now >= self.next_pad_search {
                 self.search_pad(now);
             }
-            if self.link.is_none() && now >= self.next_link_search {
+            // The port stays released while espflash reads the chip.
+            if self.link.is_none() && !self.detecting && now >= self.next_link_search {
                 self.search_link(now);
             }
         }
@@ -1355,6 +1461,15 @@ impl Supervisor {
                     }
                 }
                 RxEvent::Status { state, leds } => {
+                    // A first boot reported no BD address; Bluetooth has started once the Switch side is past
+                    // idle and pairing: ask again now instead of waiting for the timer.
+                    if state >= 2 {
+                        if let Some(l) = self.link.as_mut() {
+                            if l.info_recheck.is_some() {
+                                l.info_recheck = Some(now);
+                            }
+                        }
+                    }
                     let changed = self.link.as_mut().is_some_and(|l| {
                         l.last_status.replace((state, leds)) != Some((state, leds))
                     });
@@ -1375,7 +1490,27 @@ impl Supervisor {
                         self.cfg.replies.retain(|(k, _)| *k != key);
                         self.cfg.replies.push((key, reply));
                     }
-                    self.log_esp(s);
+                    // A legacy firmware answers each COMMAND 0x03 with this line: the app asked for it, the
+                    // user did not (V2-DESIGN 4.3).
+                    let asked_for = s == LEGACY_UNKNOWN_COMMAND
+                        && self
+                            .link
+                            .as_ref()
+                            .is_some_and(|l| l.info_sent > 0 && !l.info_got);
+                    if !asked_for {
+                        self.log_esp(s);
+                    }
+                }
+                RxEvent::Info(e) => self.on_info(&e, now),
+                RxEvent::BadInfo(len) => {
+                    if let Some(l) = self.link.as_mut() {
+                        if !l.bad_info_logged {
+                            l.bad_info_logged = true;
+                            self.log(format!(
+                                "warning: INFO frame of {len} bytes ignored: it does not parse"
+                            ));
+                        }
+                    }
                 }
                 RxEvent::Boot {
                     version_len,
@@ -1449,6 +1584,8 @@ impl Supervisor {
         if !link.ready {
             if status.is_some() {
                 link.ready = true;
+                // The firmware runs: ask what it is (COMMAND 0x03), unless its boot INFO came first.
+                link.info_next = now;
                 let port = link.port.clone();
                 let opened_at = link.opened_at;
                 if self
@@ -1504,6 +1641,8 @@ impl Supervisor {
                 }
             }
         }
+
+        self.info_logic(now);
 
         // pairing
         if self.pairing.active() {
@@ -1567,6 +1706,102 @@ impl Supervisor {
             self.settings.devices.last_port = Some(id);
             self.emit(BridgeEvent::Settings(Box::new(self.settings.clone())));
         }
+    }
+
+    // ------------------------------------------------------------------ INFO
+
+    /// Ask the firmware what it is, and decide it is a legacy firmware when nobody answers: three COMMAND 0x03
+    /// frames 0.5 s apart from the first STATUS, then the verdict at 1.5 s (V2-DESIGN 4.3). A link whose
+    /// firmware answered is asked again only for an all-zero BD address (a first boot).
+    fn info_logic(&mut self, now: f64) {
+        enum Act {
+            Nothing,
+            Ask,
+            Legacy,
+        }
+        let Some(link) = self.link.as_mut() else {
+            return;
+        };
+        if link.null || !link.ready {
+            return;
+        }
+        let act = if link.info_got {
+            if link.info_recheck.is_some_and(|at| now >= at) {
+                link.info_recheck = None; // the answer schedules the next one
+                link.info_rechecks += 1;
+                Act::Ask
+            } else {
+                Act::Nothing
+            }
+        } else if link.info_legacy || now < link.info_next {
+            Act::Nothing
+        } else if link.info_sent < INFO_REQUESTS {
+            link.info_sent += 1;
+            link.info_next = now + INFO_RESEND;
+            Act::Ask
+        } else {
+            link.info_legacy = true;
+            Act::Legacy
+        };
+        match act {
+            Act::Nothing => {}
+            Act::Ask => self.send_frame(&encode_command(CMD_INFO)),
+            Act::Legacy => {
+                self.identity.legacy = true;
+                self.identity.info = None;
+                self.log(
+                    "firmware: no INFO answer, a legacy firmware (protocol 1); the board is assumed",
+                );
+            }
+        }
+    }
+
+    /// An INFO frame: remember it, show the version, log what the firmware is once, and ask again later when
+    /// the BD address is still zero.
+    fn on_info(&mut self, e: &InfoEvent, now: f64) {
+        let info = EspInfo::from_event(e);
+        let Some(link) = self.link.as_mut() else {
+            return;
+        };
+        let first = !link.info_got;
+        link.info_got = true;
+        link.info_legacy = false;
+        link.info_recheck = (e.bd_addr == [0; 6] && link.info_rechecks < INFO_RECHECK.len())
+            .then(|| now + INFO_RECHECK[link.info_rechecks]);
+        self.identity.legacy = false;
+        self.firmware = Some(info.version.clone());
+        if first || self.identity.info.as_ref() != Some(&info) {
+            let line = describe_info(&info);
+            self.log(line);
+        }
+        self.identity.info = Some(info);
+    }
+
+    /// VID:PID of the USB-serial chip of the board: the open port's, else the one port the lists leave.
+    fn usb_id(&self) -> Option<(u16, u16)> {
+        if let Some(l) = self.link.as_ref().filter(|l| !l.null) {
+            return l.port.vidpid();
+        }
+        let ports = &self.candidates.ports;
+        let picked = match &self.settings.devices.port {
+            Some(name) => ports.iter().find(|p| p.name.eq_ignore_ascii_case(name)),
+            None => match ports.as_slice() {
+                [only] => Some(only),
+                _ => None,
+            },
+        };
+        picked.and_then(|p| Some((p.vid?, p.pid?)))
+    }
+
+    /// The board the app works with now (override, INFO, detection, guess).
+    fn board_choice(&self) -> Option<BoardChoice> {
+        board::choose(&BoardInputs {
+            override_id: self.settings.devices.board.as_deref(),
+            info_board: self.identity.info.as_ref().map(|i| i.board_id.as_str()),
+            detected: self.identity.detected.as_ref(),
+            legacy: self.identity.legacy,
+            usb: self.usb_id(),
+        })
     }
 
     // ------------------------------------------------------------ telemetry
@@ -1665,6 +1900,8 @@ impl Supervisor {
         let flashing = self.flashing;
         let phase = if flashing {
             Phase::Flashing
+        } else if self.detecting {
+            Phase::Detecting
         } else if self.error.is_some() {
             Phase::Error
         } else if !self.running {
@@ -1686,12 +1923,21 @@ impl Supervisor {
                 state: s.state,
                 leds: s.leds,
             });
-        let esp = self.link.as_ref().filter(|l| !l.null).map(|l| EspState {
-            port: l.port.name.clone(),
-            chip: "esp32".to_string(),
-            status,
-            firmware: self.firmware.clone(),
-            firmware_outdated: l.outdated,
+        let esp = self.link.as_ref().filter(|l| !l.null).map(|l| {
+            // What INFO said counts for this link only: after a flash the old answer is not the board's.
+            let info = self.identity.info.clone().filter(|_| l.info_got);
+            EspState {
+                port: l.port.name.clone(),
+                chip: "esp32".to_string(),
+                status,
+                firmware: self.firmware.clone(),
+                firmware_outdated: l.outdated,
+                protocol: match &info {
+                    Some(i) => Some(i.protocol),
+                    None => l.info_legacy.then_some(1),
+                },
+                info,
+            }
         });
         let fresh = self.stats.fresh_esp(self.clock.now());
         let controller = self.pad.as_ref().map(|p| ControllerState {
@@ -1729,6 +1975,12 @@ impl Supervisor {
             eff_gap_ms: fresh.map(|s| s.eff_gap_ms),
             candidates: self.candidates.clone(),
             error: self.error.clone(),
+            board: self.board_choice(),
+            detect: self
+                .identity
+                .detect
+                .clone()
+                .unwrap_or_else(DetectView::idle),
         }
     }
 
@@ -1749,28 +2001,19 @@ impl Supervisor {
             self.log("a flash is already running");
             return;
         }
+        if self.detecting {
+            self.emit(BridgeEvent::Flash(FlashProgress::error(
+                "the board is being read: try again in a few seconds",
+            )));
+            return;
+        }
         let Some(runner) = self.flasher.clone() else {
             self.emit(BridgeEvent::Flash(FlashProgress::error(
                 "this build cannot flash firmware",
             )));
             return;
         };
-        // Which port: the one the link has, else the one the settings and the list pick.
-        let port = match self
-            .link
-            .as_ref()
-            .filter(|l| !l.null)
-            .map(|l| l.port.name.clone())
-        {
-            Some(p) => Some(p),
-            None => self.ports.list().ok().and_then(|ports| {
-                match choose_port(&self.settings.devices, &ports) {
-                    PortChoice::Chosen(p) => Some(p.name.clone()),
-                    _ => None,
-                }
-            }),
-        };
-        let Some(port) = port else {
+        let Some(port) = self.operation_port() else {
             self.emit(BridgeEvent::Flash(FlashProgress::error(
                 "no ESP32 port found: plug in the board",
             )));
@@ -1808,13 +2051,119 @@ impl Supervisor {
         }
     }
 
+    /// The port a flash or a detection works on: the one the link has, else the one the settings and the list
+    /// pick.
+    fn operation_port(&mut self) -> Option<String> {
+        if let Some(l) = self.link.as_ref().filter(|l| !l.null) {
+            return Some(l.port.name.clone());
+        }
+        let ports = self.ports.list().ok()?;
+        match choose_port(&self.settings.devices, &ports) {
+            PortChoice::Chosen(p) => Some(p.name.clone()),
+            _ => None,
+        }
+    }
+
+    // --------------------------------------------------------------- detect
+
+    /// "Detect board": release the port, read the chip with espflash on the worker thread (it resets the
+    /// board once), then let the link search reopen the port. Only the page asks for it, or a flash that does
+    /// not know the board yet: it is never started while streaming by itself.
+    fn start_detect(&mut self) {
+        if self.flashing || self.detecting {
+            self.log("detect board: busy with the firmware or the chip already");
+            return;
+        }
+        let Some(runner) = self.flasher.clone() else {
+            self.identity.detect = Some(DetectView::failed(
+                "this build cannot read the chip of the board",
+            ));
+            return;
+        };
+        let Some(port) = self.operation_port() else {
+            self.identity.detect =
+                Some(DetectView::failed("no ESP32 port found: plug in the board"));
+            return;
+        };
+        if self
+            .identity
+            .port
+            .as_ref()
+            .is_none_or(|known| !known.eq_ignore_ascii_case(&port))
+        {
+            self.identity = Identity {
+                port: Some(port.clone()),
+                ..Identity::default()
+            };
+            self.firmware = None;
+        }
+        self.log(format!(
+            "detect board: reading the chip on {port}; the ESP32 restarts and the Switch link drops for a few seconds"
+        ));
+        self.close_link();
+        self.detecting = true;
+        self.pairing.cancel();
+        self.identity.detect = Some(DetectView::running());
+        let tx = self.msg_tx.clone();
+        let spawned = thread::Builder::new()
+            .name("flash-worker".to_string())
+            .spawn(move || {
+                let result = catch_unwind(AssertUnwindSafe(|| runner.detect(&port)));
+                let result = match result {
+                    Ok(r) => r,
+                    Err(p) => Err(format!(
+                        "the detection panicked: {}",
+                        panic_text(p.as_ref())
+                    )),
+                };
+                let _ = tx.send(Msg::DetectDone(port, result));
+            });
+        if let Err(e) = spawned {
+            self.detecting = false;
+            self.identity.detect = Some(DetectView::failed(format!(
+                "cannot start the detection worker: {e}"
+            )));
+        }
+    }
+
+    fn detect_done(&mut self, port: String, result: Result<DeviceFacts, String>) {
+        let now = self.clock.now();
+        self.detecting = false;
+        match result {
+            Ok(facts) => {
+                let d = Detected::new(&port, facts);
+                self.log(format!("detect board: {} on {port}", d.facts.summary()));
+                let view = DetectView::of(&d);
+                match &view.message {
+                    Some(why) => self.log(format!("detect board: {why}")),
+                    None => {
+                        let ids: Vec<&str> =
+                            view.candidates.iter().map(|c| c.id.as_str()).collect();
+                        self.log(format!("detect board: fits {}", ids.join(", ")));
+                    }
+                }
+                self.identity.detect = Some(view);
+                self.identity.detected = Some(d);
+            }
+            Err(e) => {
+                self.log(format!("detect board failed: {e}"));
+                self.identity.detect = Some(DetectView::failed(e));
+            }
+        }
+        self.next_link_search = now + 1.0; // the board restarted
+        self.rescan_until = now + RESCAN_WINDOW;
+    }
+
     fn flash_done(&mut self, result: Result<(), String>) {
         let now = self.clock.now();
         self.flashing = false;
         match result {
             Ok(()) => {
                 self.log("flash: done; reopening the port");
-                self.firmware = None; // the boot LOG tells the new version
+                // The new firmware tells its version: INFO when the link is back (COMMAND 0x03 goes out with the
+                // first STATUS), the boot LOG for a legacy one. What the old one said no longer holds.
+                self.firmware = None;
+                self.identity.legacy = false;
             }
             Err(e) => {
                 self.log(format!("flash failed: {e}"));
@@ -1824,6 +2173,34 @@ impl Supervisor {
         self.next_link_search = now + 1.0; // the board reboots
         self.rescan_until = now + RESCAN_WINDOW;
     }
+}
+
+/// The log line for an INFO frame: `firmware: C 0.3.0, board esp32-devkit, ESP32 v3.1, BD address ...`.
+fn describe_info(i: &EspInfo) -> String {
+    let implementation = match i.implementation {
+        Some("c") => "C",
+        Some("rust") => "Rust",
+        _ => "unknown implementation,",
+    };
+    let mut line = format!("firmware: {implementation} {}", i.version);
+    if let Some(tag) = &i.build_tag {
+        line.push_str(&format!(" ({tag})"));
+    }
+    if i.debug_build {
+        line.push_str(", debug build");
+    }
+    line.push_str(&format!(", board {}", i.board_id));
+    if i.chip != "unknown" {
+        line.push_str(&format!(", {}", i.chip.to_uppercase()));
+        if let Some(rev) = &i.chip_revision {
+            line.push_str(&format!(" {rev}"));
+        }
+    }
+    match &i.bd_addr {
+        Some(a) => line.push_str(&format!(", BD address {a}")),
+        None => line.push_str(", BD address not known yet"),
+    }
+    line
 }
 
 fn format_leds(b: u8) -> String {

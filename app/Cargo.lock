@@ -356,6 +356,7 @@ dependencies = [
  "bridge-core",
  "crossbeam-channel",
  "hidapi",
+ "procon-boards",
  "procon-protocol",
  "proptest",
  "rtrb",
@@ -683,6 +684,12 @@ checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
 dependencies = [
  "cfg-if",
 ]
+
+[[package]]
+name = "critical-section"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
 
 [[package]]
 name = "crossbeam-channel"
@@ -1238,6 +1245,7 @@ name = "firmware-flash"
 version = "0.3.0"
 dependencies = [
  "espflash",
+ "procon-boards",
  "serde",
  "serde_json",
  "serialport",
@@ -3128,6 +3136,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "procon-boards"
+version = "0.3.0"
+dependencies = [
+ "esp-idf-part",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml",
+]
+
+[[package]]
 name = "procon-bridge"
 version = "0.3.0"
 dependencies = [
@@ -3147,12 +3166,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "procon-fw-core"
+version = "0.3.0"
+dependencies = [
+ "cc",
+ "critical-section",
+ "procon-fw-core",
+ "procon-protocol",
+ "proptest",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "procon-protocol"
 version = "0.3.0"
 dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
 ]
 

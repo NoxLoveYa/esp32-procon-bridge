@@ -1,4 +1,4 @@
-//! `FakeHid`: a port of `pc/tests/test_bridge.py::FakeHid`, a HID device with hidapi 0.15 read semantics
+//! `FakeHid`: a port of the `FakeHid` of the Python bridge's tests, a HID device with hidapi 0.15 read semantics
 //! on the virtual clock, plus `FakeHidBackend` (what `hid.enumerate()` and `hid.device()` were
 //! monkeypatched to in the Python tests).
 //!

@@ -1,25 +1,24 @@
 //! The flash plan: exactly which bytes go to which offsets, and which ranges are erased.
 //!
 //! The plan is built and checked before any port is opened. The checks run again right before
-//! writing. The rule that matters most: a plan never writes the `nvs` range (0x9000..0xF000),
-//! because that is where the Switch pairing keys and the CONFIG values live. Only an explicit
-//! "erase pairing and settings" request erases it, as its own step.
+//! writing. The rule that matters most: a plan never writes a protected partition of the board
+//! (`nvs` and `phy_init` for `esp32-devkit`), because `nvs` is where the Switch pairing keys and
+//! the CONFIG values live. Only an explicit "erase pairing and settings" request erases `nvs`,
+//! as its own step.
 
 use std::fmt;
 
 use crate::error::FlashError;
 use crate::images::FirmwareImages;
-use crate::layout::{
-    round_up_sector, ImageKind, Region, MIN_FLASH_SIZE, NVS, NVS_OFFSET, NVS_SIZE, PHY_INIT, SECTOR,
-};
-use crate::manifest::sha256_hex;
+use crate::layout::{round_up_sector, BoardLayout, ImageKind, Region, SECTOR};
+use crate::manifest::{sha256_hex, FirmwareImpl};
 
 /// One image at its offset, ready for `write_bins_to_flash`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedWrite {
     /// Which image this is.
     pub kind: ImageKind,
-    /// Flash offset (always `kind.offset()` for a valid plan).
+    /// Flash offset (always the board's offset for a valid plan).
     pub offset: u32,
     /// Image bytes, padded with 0xFF to a multiple of 4.
     pub data: Vec<u8>,
@@ -28,12 +27,12 @@ pub struct PlannedWrite {
 }
 
 impl PlannedWrite {
-    fn new(kind: ImageKind, image: &[u8]) -> PlannedWrite {
+    fn new(kind: ImageKind, offset: u32, image: &[u8]) -> PlannedWrite {
         let mut data = image.to_vec();
         data.resize(data.len().div_ceil(4) * 4, 0xFF);
         PlannedWrite {
             kind,
-            offset: kind.offset(),
+            offset,
             data,
             sha256: sha256_hex(image),
         }
@@ -63,12 +62,16 @@ impl PlannedWrite {
 /// What a flash job will do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlashPlan {
+    /// The board the images are for; its layout rules the plan.
+    pub layout: BoardLayout,
     /// Images in write order.
     pub writes: Vec<PlannedWrite>,
     /// Erase `nvs` first (forget the pairing and the settings).
     pub erase_nvs: bool,
     /// Firmware version when known.
     pub version: Option<String>,
+    /// C or Rust firmware when known.
+    pub implementation: FirmwareImpl,
     /// Where the images came from, for the printout.
     pub source: &'static str,
 }
@@ -76,23 +79,31 @@ pub struct FlashPlan {
 impl FlashPlan {
     /// Build and check the plan for a set of images.
     pub fn build(images: &FirmwareImages, erase_nvs: bool) -> Result<FlashPlan, FlashError> {
+        let layout = images.layout().clone();
         let plan = FlashPlan {
             writes: ImageKind::ALL
                 .into_iter()
-                .map(|kind| PlannedWrite::new(kind, images.data(kind)))
+                .map(|kind| PlannedWrite::new(kind, layout.offset(kind), images.data(kind)))
                 .collect(),
+            layout,
             erase_nvs,
             version: images.version().map(str::to_owned),
+            implementation: images.implementation(),
             source: images.source().label(),
         };
         plan.validate()?;
         Ok(plan)
     }
 
+    /// Id of the board the plan is for.
+    pub fn board_id(&self) -> &str {
+        self.layout.id()
+    }
+
     /// The `nvs` erase of an "erase pairing and settings" job, if requested.
     pub fn erase_regions(&self) -> Vec<Region> {
         if self.erase_nvs {
-            vec![NVS]
+            vec![self.layout.nvs()]
         } else {
             Vec::new()
         }
@@ -106,55 +117,55 @@ impl FlashPlan {
     /// Rules every plan must keep, whoever built it.
     pub fn validate(&self) -> Result<(), FlashError> {
         let bad = |msg: String| Err(FlashError::Plan(msg));
+        let layout = &self.layout;
 
-        // 1. The NVS range is never written, whatever the offsets say.
+        // 1. A protected partition is never written, whatever the offsets say.
         for w in &self.writes {
             let erase = w.erase_region();
-            if erase.overlaps(NVS) {
-                return bad(format!(
-                    "{} would write {:#x}..{:#x}, which overlaps the pairing and settings area \
-                     {:#x}..{:#x}",
-                    w.name(),
-                    erase.start,
-                    erase.end,
-                    NVS.start,
-                    NVS.end
-                ));
-            }
-            if erase.overlaps(PHY_INIT) {
-                return bad(format!(
-                    "{} would write {:#x}..{:#x}, which overlaps phy_init",
-                    w.name(),
-                    erase.start,
-                    erase.end
-                ));
+            for (name, region) in layout.protected() {
+                if erase.overlaps(*region) {
+                    let what = if name == layout.nvs_name() {
+                        format!("the pairing and settings area {name}")
+                    } else {
+                        format!("the protected partition {name}")
+                    };
+                    return bad(format!(
+                        "{} would write {:#x}..{:#x}, which overlaps {what} {:#x}..{:#x}",
+                        w.name(),
+                        erase.start,
+                        erase.end,
+                        region.start,
+                        region.end
+                    ));
+                }
             }
         }
 
-        // 2. Each image sits at its fixed offset, inside its own region, with data.
+        // 2. Each image sits at the board's offset, inside its own region, with data.
         for w in &self.writes {
-            if w.offset != w.kind.offset() || w.offset % SECTOR != 0 {
+            let expected = layout.offset(w.kind);
+            if w.offset != expected || !w.offset.is_multiple_of(SECTOR) {
                 return bad(format!(
-                    "{} is at {:#x}, the layout fixes it at {:#x}",
+                    "{} is at {:#x}, the layout of board {:?} fixes it at {expected:#x}",
                     w.name(),
                     w.offset,
-                    w.kind.offset()
+                    layout.id()
                 ));
             }
             if w.is_empty() {
                 return bad(format!("{} is empty", w.name()));
             }
-            if w.erase_region().end > w.kind.offset() + round_up_sector(w.kind.max_len()) {
+            if w.erase_region().end > expected + round_up_sector(layout.max_len(w.kind)) {
                 return bad(format!(
                     "{} is {} bytes, more than its region holds ({})",
                     w.name(),
                     w.len(),
-                    w.kind.max_len()
+                    layout.max_len(w.kind)
                 ));
             }
         }
 
-        // 3. All three images, once each, ascending, no overlap, inside 4 MB.
+        // 3. All three images, once each, ascending, no overlap, inside the board's flash.
         let kinds: Vec<ImageKind> = self.writes.iter().map(|w| w.kind).collect();
         if kinds != ImageKind::ALL {
             return bad("the plan must write the bootloader, the partition table and the app, in that order".into());
@@ -165,8 +176,13 @@ impl FlashPlan {
             if erase.start < previous_end {
                 return bad(format!("{} overlaps the previous image", w.name()));
             }
-            if erase.end > MIN_FLASH_SIZE {
-                return bad(format!("{} ends past the 4 MB flash", w.name()));
+            if erase.end > layout.min_flash() {
+                return bad(format!(
+                    "{} ends past the {} flash of board {:?}",
+                    w.name(),
+                    layout.board().flash.min_size,
+                    layout.id()
+                ));
             }
             previous_end = erase.end;
         }
@@ -177,7 +193,16 @@ impl FlashPlan {
 impl fmt::Display for FlashPlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let version = self.version.as_deref().unwrap_or("unknown version");
-        writeln!(f, "Flash plan: {} firmware, {version}", self.source)?;
+        let implementation = match self.implementation {
+            FirmwareImpl::Unknown => String::new(),
+            known => format!(" ({})", known.label()),
+        };
+        writeln!(
+            f,
+            "Flash plan: {} firmware, {version}{implementation}, board {}",
+            self.source,
+            self.layout.id()
+        )?;
         for w in &self.writes {
             let erase = w.erase_region();
             writeln!(
@@ -191,23 +216,35 @@ impl fmt::Display for FlashPlan {
                 &w.sha256[..16]
             )?;
         }
+        let nvs = self.layout.nvs();
         if self.erase_nvs {
             writeln!(
                 f,
-                "  erase nvs: {NVS_OFFSET:#x}..{:#x}  (pairing and settings are FORGOTTEN)",
-                NVS_OFFSET + NVS_SIZE
+                "  erase nvs: {:#x}..{:#x}  (pairing and settings are FORGOTTEN)",
+                nvs.start, nvs.end
             )?;
         } else {
             writeln!(
                 f,
-                "  nvs {NVS_OFFSET:#x}..{:#x}: kept, never written (the pairing survives)",
-                NVS_OFFSET + NVS_SIZE
+                "  nvs kept: {:#x}..{:#x}, never written (the pairing survives)",
+                nvs.start, nvs.end
             )?;
+        }
+        for (name, region) in self.layout.protected() {
+            if *name != self.layout.nvs_name() {
+                writeln!(
+                    f,
+                    "  {name} kept: {:#x}..{:#x}, never written",
+                    region.start, region.end
+                )?;
+            }
         }
         write!(
             f,
-            "  total {} bytes; chip esp32, flash >= 4 MB, verify on, unchanged segments skipped",
-            self.total_bytes()
+            "  total {} bytes; chip {}, flash >= {}, verify on, unchanged segments skipped",
+            self.total_bytes(),
+            self.layout.chip(),
+            self.layout.board().flash.min_size
         )
     }
 }
@@ -217,7 +254,31 @@ mod tests {
     use super::*;
     use crate::images::tests::{good_app, good_bootloader, good_images, good_partitions};
     use crate::images::FirmwareImages;
-    use crate::layout::{APP_MAX_SIZE, APP_OFFSET, BOOTLOADER_OFFSET, PARTITION_TABLE_OFFSET};
+    use crate::layout::DEFAULT_BOARD;
+
+    const BOOTLOADER_OFFSET: u32 = 0x1000;
+    const PARTITION_TABLE_OFFSET: u32 = 0x8000;
+    const APP_OFFSET: u32 = 0x10000;
+    const APP_MAX_SIZE: u32 = 0x18_0000;
+    const NVS_OFFSET: u32 = 0x9000;
+
+    fn nvs() -> Region {
+        Region::new(0x9000, 0x6000)
+    }
+
+    fn phy_init() -> Region {
+        Region::new(0xF000, 0x1000)
+    }
+
+    fn merged_with_app(len: usize) -> FirmwareImages {
+        let mut m = vec![0xFFu8; 0x10000 + len];
+        let b = good_bootloader();
+        m[0x1000..0x1000 + b.len()].copy_from_slice(&b);
+        let p = good_partitions();
+        m[0x8000..0x8000 + p.len()].copy_from_slice(&p);
+        m[0x10000..].copy_from_slice(&good_app(len));
+        FirmwareImages::from_merged(&m, DEFAULT_BOARD).unwrap()
+    }
 
     #[test]
     fn builds_three_writes_at_the_fixed_offsets() {
@@ -233,15 +294,16 @@ mod tests {
         );
         assert!(plan.erase_regions().is_empty());
         assert_eq!(plan.version.as_deref(), Some("0.2.0"));
+        assert_eq!(plan.board_id(), "esp32-devkit");
     }
 
     #[test]
     fn a_normal_plan_never_touches_nvs() {
         let plan = FlashPlan::build(&good_images(), false).unwrap();
         for w in &plan.writes {
-            assert!(!w.erase_region().overlaps(NVS), "{} hits nvs", w.name());
+            assert!(!w.erase_region().overlaps(nvs()), "{} hits nvs", w.name());
             assert!(
-                !w.erase_region().overlaps(PHY_INIT),
+                !w.erase_region().overlaps(phy_init()),
                 "{} hits phy_init",
                 w.name()
             );
@@ -253,43 +315,29 @@ mod tests {
 
     #[test]
     fn full_size_images_still_clear_nvs() {
-        let images = FirmwareImages::from_merged(&{
-            let mut m = vec![0xFFu8; 0x10000 + APP_MAX_SIZE as usize];
-            let b = good_bootloader();
-            m[0x1000..0x1000 + b.len()].copy_from_slice(&b);
-            let p = good_partitions();
-            m[0x8000..0x8000 + p.len()].copy_from_slice(&p);
-            m[0x10000..].copy_from_slice(&good_app(APP_MAX_SIZE as usize));
-            m
-        })
-        .unwrap();
-        let plan = FlashPlan::build(&images, false).unwrap();
+        let plan = FlashPlan::build(&merged_with_app(APP_MAX_SIZE as usize), false).unwrap();
         assert_eq!(plan.writes[0].erase_region(), Region::new(0x1000, 0x7000));
         assert_eq!(plan.writes[2].erase_region().end, 0x19_0000);
-        assert!(plan.writes.iter().all(|w| !w.erase_region().overlaps(NVS)));
+        assert!(plan
+            .writes
+            .iter()
+            .all(|w| !w.erase_region().overlaps(nvs())));
     }
 
     #[test]
     fn erase_nvs_is_a_separate_explicit_step() {
         let plan = FlashPlan::build(&good_images(), true).unwrap();
-        assert_eq!(plan.erase_regions(), vec![NVS]);
+        assert_eq!(plan.erase_regions(), vec![nvs()]);
         // writes still avoid it
-        assert!(plan.writes.iter().all(|w| !w.erase_region().overlaps(NVS)));
+        assert!(plan
+            .writes
+            .iter()
+            .all(|w| !w.erase_region().overlaps(nvs())));
     }
 
     #[test]
     fn data_is_padded_to_four_bytes_without_changing_the_hash() {
-        let images = FirmwareImages::from_merged(&{
-            let mut m = vec![0xFFu8; 0x10000 + 4099];
-            let b = good_bootloader();
-            m[0x1000..0x1000 + b.len()].copy_from_slice(&b);
-            let p = good_partitions();
-            m[0x8000..0x8000 + p.len()].copy_from_slice(&p);
-            m[0x10000..].copy_from_slice(&good_app(4099));
-            m
-        })
-        .unwrap();
-        let plan = FlashPlan::build(&images, false).unwrap();
+        let plan = FlashPlan::build(&merged_with_app(4099), false).unwrap();
         let app = &plan.writes[2];
         assert_eq!(app.data.len(), 4100);
         assert_eq!(*app.data.last().unwrap(), 0xFF);
@@ -324,7 +372,11 @@ mod tests {
     fn validate_refuses_phy_init_misplaced_and_missing_images() {
         let mut plan = FlashPlan::build(&good_images(), false).unwrap();
         plan.writes[2].offset = 0xF000;
-        assert!(plan.validate().is_err());
+        let err = plan.validate().unwrap_err();
+        assert!(
+            err.to_string().contains("protected partition phy_init"),
+            "{err}"
+        );
 
         let mut plan = FlashPlan::build(&good_images(), false).unwrap();
         plan.writes[2].offset = 0x20000;
@@ -344,9 +396,12 @@ mod tests {
     }
 
     #[test]
-    fn printout_states_what_happens_to_nvs() {
+    fn printout_states_what_happens_to_nvs_and_names_the_board() {
         let keep = FlashPlan::build(&good_images(), false).unwrap().to_string();
-        assert!(keep.contains("kept, never written"), "{keep}");
+        assert!(keep.contains("nvs kept: 0x9000..0xf000"), "{keep}");
+        assert!(keep.contains("phy_init kept: 0xf000..0x10000"), "{keep}");
+        assert!(keep.contains("board esp32-devkit"), "{keep}");
+        assert!(keep.contains("chip esp32, flash >= 4MB"), "{keep}");
         assert!(
             keep.contains("0x00001000")
                 && keep.contains("0x00008000")

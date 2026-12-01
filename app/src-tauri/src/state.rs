@@ -111,6 +111,7 @@ impl AppState {
             page.devices.port = current.devices.port.clone();
             page.devices.pad = current.devices.pad.clone();
             page.devices.last_port = current.devices.last_port.clone();
+            page.devices.board = current.devices.board.clone();
             page.app.autostart_defaulted = current.app.autostart_defaulted;
             *current = page;
         })
@@ -294,6 +295,7 @@ mod tests {
             s.devices.port = Some("COM5".into());
             s.devices.pad = Some("pad-path".into());
             s.devices.last_port = Some(port("COM5"));
+            s.devices.board = Some("esp32-devkit".into());
             s.app.autostart_defaulted = true;
         });
         let mut stale = page;
@@ -303,6 +305,11 @@ mod tests {
         assert_eq!(saved.devices.port.as_deref(), Some("COM5"));
         assert_eq!(saved.devices.pad.as_deref(), Some("pad-path"));
         assert_eq!(saved.devices.last_port, Some(port("COM5")));
+        assert_eq!(
+            saved.devices.board.as_deref(),
+            Some("esp32-devkit"),
+            "the board override is set by select_board, not by a page copy"
+        );
         assert!(saved.app.autostart_defaulted);
         assert_eq!(
             saved.mapping.trigger_threshold, 90,

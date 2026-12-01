@@ -12,13 +12,15 @@ function bridge(over: Partial<BridgeState> = {}, state: SwitchState | null = nul
     priority: "mmcss-games-high",
     controller: pad,
     controller_hint: null,
-    esp: { port: "COM5", chip: "ESP32", status: state === null ? null : { state, leds }, firmware: null, firmware_outdated: false },
+    esp: { port: "COM5", chip: "ESP32", status: state === null ? null : { state, leds }, firmware: null, firmware_outdated: false, info: null, protocol: null },
     link_problem: null,
     pairing: { step: "idle", message: null },
     config: [],
     eff_gap_ms: null,
     candidates: { pads: [], ports: [port] },
     error: null,
+    board: null,
+    detect: { status: "idle", message: null, facts: null, candidates: [] },
     ...over,
   };
 }
@@ -34,6 +36,25 @@ r = v(bridge({ phase: "flashing" }));
 assert.equal(r.headline, "Flashing firmware: do not unplug the board");
 assert.equal(r.action, null, "nothing to click while flashing");
 assert.equal(r.tone, "busy");
+
+// reading the chip releases the port, whether the bridge runs or not
+r = v(bridge({ phase: "detecting", esp: null }));
+assert.deepEqual([r.headline, r.tone, r.action, r.word, r.dot], ["Reading the chip of the board: the ESP32 restarts", "busy", null, "Detecting", "warn"]);
+r = v(bridge({ running: false, phase: "detecting", esp: null }));
+assert.equal(r.headline, "Reading the chip of the board: the ESP32 restarts");
+
+// a chip that was read and cannot run the bridge: no flash action, the sentence is the detail
+const s3 = "ESP32-S3 has Bluetooth LE only, not Bluetooth Classic, which a Switch Pro Controller needs. Use a classic ESP32 board (ESP32-WROOM-32).";
+r = v(
+  bridge({
+    phase: "link-open",
+    esp: null,
+    link_problem: { kind: "no-firmware-answer", message: "A USB-serial chip answers." },
+    board: null,
+    detect: { status: "unsupported", message: s3, facts: { chip: "esp32s3", summary: "ESP32-S3 v0.1, 8MB, 2 cores", mac: null }, candidates: [] },
+  }),
+);
+assert.deepEqual([r.headline, r.action, r.detail], ["This board's chip cannot run the bridge", null, s3]);
 
 // error sentence with Retry
 r = v(bridge({ phase: "error", error: "The pad thread stopped: boom" }));

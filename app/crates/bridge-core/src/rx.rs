@@ -1,6 +1,6 @@
 //! The `bridge-rx` loop: `FrameDecoder` over a [`ByteReader`], PONG time stamp through the ping table,
 //! STATUS/STATS/LOG/RUMBLE into [`LinkShared`] and the [`RxEvent`] ring. Port of `SerialLink._rx_loop`
-//! and `_dispatch` in `pc/bridge.py`.
+//! and `_dispatch` in the Python bridge.
 //!
 //! Hot-path rules (design section 4.3) hold for [`RxCore::feed`]: no allocation, no lock, no logging. A
 //! LOG line travels as a fixed `[u8; 255]`; the supervisor turns it into text and logs it. What the
@@ -17,12 +17,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use procon_protocol::{
-    parse_pong, parse_stats, parse_status, FrameDecoder, PONG_LEN, RUMBLE_LEN, STATE_STREAMING,
-    STATS_LEN, STATUS_LEN, T_LOG, T_PONG, T_RUMBLE, T_STATS, T_STATUS,
+    parse_info, parse_pong, parse_stats, parse_status, FrameDecoder, PONG_LEN, RUMBLE_LEN,
+    STATE_STREAMING, STATS_LEN, STATUS_LEN, T_INFO, T_LOG, T_PONG, T_RUMBLE, T_STATS, T_STATUS,
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::io::{ByteReader, Clock, LinkShared, RxEvent, RX_RING_CAPACITY};
+use crate::io::{ByteReader, Clock, InfoEvent, LinkShared, RxEvent, RX_RING_CAPACITY};
 use crate::rumble::rumble_to_motors;
 use crate::sys;
 
@@ -141,6 +141,16 @@ fn dispatch(
                 push(events, counters, RxEvent::Status { state, leds });
             }
         }
+        // INFO (protocol revision 2): decoded into fixed arrays, no allocation. The supervisor decides what it
+        // means (board, version, implementation); a frame that does not parse is reported, not guessed at.
+        T_INFO => match parse_info(payload) {
+            Ok(info) => push(events, counters, RxEvent::Info(InfoEvent::from_info(&info))),
+            Err(_) => push(
+                events,
+                counters,
+                RxEvent::BadInfo(payload.len().min(255) as u8),
+            ),
+        },
         T_LOG if !payload.is_empty() => {
             if payload.starts_with(b"cfg ") {
                 shared.cfg_replies.fetch_add(1, Ordering::Relaxed);
@@ -275,7 +285,7 @@ fn panic_text(p: &(dyn Any + Send)) -> String {
 mod tests {
     use super::*;
     use crate::io::StatusSnapshot;
-    use procon_protocol::{encode_frame_vec, T_INPUT};
+    use procon_protocol::{encode_frame_vec, T_INFO, T_INPUT};
 
     fn stats_payload() -> Vec<u8> {
         // accepted refused inputs wait_avg wait_max enq_avg enq_max sniff gap mode gyro allow eff
@@ -413,6 +423,83 @@ mod tests {
             log_text(&ev[1]).as_deref(),
             Some("procon-bridge 0.2.0 boot, reset reason 1")
         );
+    }
+
+    /// The two example frames of `docs/PROTOCOL.md` (V2-DESIGN 4.4): the C firmware 0.3.0 and the Rust 0.4.0.
+    const C_INFO: [u8; 37] = [
+        0xA5, 0x5A, 0x25, 0x20, 0x01, 0x01, 0x00, 0x03, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x2D,
+        0x01, 0x7C, 0xBB, 0x8A, 0x13, 0xD7, 0x21, 0x0C, 0x65, 0x73, 0x70, 0x33, 0x32, 0x2D, 0x64,
+        0x65, 0x76, 0x6B, 0x69, 0x74, 0x00, 0xC6,
+    ];
+    const RUST_INFO: [u8; 44] = [
+        0xA5, 0x5A, 0x25, 0x27, 0x01, 0x02, 0x00, 0x04, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x2D,
+        0x01, 0x7C, 0xBB, 0x8A, 0x13, 0xD7, 0x21, 0x0C, 0x65, 0x73, 0x70, 0x33, 0x32, 0x2D, 0x64,
+        0x65, 0x76, 0x6B, 0x69, 0x74, 0x07, 0x38, 0x39, 0x35, 0x30, 0x62, 0x38, 0x34, 0x7A,
+    ];
+
+    #[test]
+    fn an_info_frame_is_decoded_into_an_event_without_a_log_line() {
+        let (mut rx, mut c, shared, counters) = core();
+        rx.feed(&C_INFO, 1.0);
+        rx.feed(&RUST_INFO, 1.1);
+        let ev = events(&mut c);
+        assert_eq!(ev.len(), 2, "{ev:?}");
+        let (RxEvent::Info(c_fw), RxEvent::Info(rust_fw)) = (ev[0], ev[1]) else {
+            panic!("{ev:?}")
+        };
+        assert_eq!(
+            (c_fw.implementation, c_fw.version, c_fw.protocol, c_fw.chip),
+            (1, [0, 3, 0], 2, 0)
+        );
+        assert_eq!((c_fw.board_id(), c_fw.build_tag()), ("esp32-devkit", ""));
+        assert_eq!(c_fw.chip_revision, 301);
+        assert_eq!(c_fw.bd_addr, [0x7C, 0xBB, 0x8A, 0x13, 0xD7, 0x21]);
+        assert_eq!((rust_fw.implementation, rust_fw.version), (2, [0, 4, 0]));
+        assert_eq!(rust_fw.build_tag(), "8950b84");
+        assert_eq!(counters.frames.load(Ordering::Relaxed), 2);
+        assert_eq!(shared.last_rx(), 1.1, "an INFO frame is a sign of life too");
+    }
+
+    #[test]
+    fn an_info_that_does_not_parse_is_reported_not_guessed_at() {
+        let (mut rx, mut c, ..) = core();
+        // too short for the fixed part
+        rx.feed(&encode_frame_vec(T_INFO, &[1, 1, 0, 3, 0]).unwrap(), 1.0);
+        // a board id length of 0
+        let mut bad = C_INFO[4..C_INFO.len() - 1].to_vec();
+        bad[18] = 0;
+        rx.feed(&encode_frame_vec(T_INFO, &bad).unwrap(), 1.0);
+        // a board id with a capital letter
+        let mut caps = C_INFO[4..C_INFO.len() - 1].to_vec();
+        caps[19] = b'E';
+        rx.feed(&encode_frame_vec(T_INFO, &caps).unwrap(), 1.0);
+        let ev = events(&mut c);
+        assert!(
+            matches!(
+                ev[..],
+                [
+                    RxEvent::BadInfo(5),
+                    RxEvent::BadInfo(_),
+                    RxEvent::BadInfo(_)
+                ]
+            ),
+            "{ev:?}"
+        );
+    }
+
+    #[test]
+    fn a_newer_info_with_extra_fields_is_read_for_the_fields_this_app_knows() {
+        // "Fields are only appended": trailing bytes and a layout version 2 are fine.
+        let (mut rx, mut c, ..) = core();
+        let mut payload = C_INFO[4..C_INFO.len() - 1].to_vec();
+        payload[0] = 2;
+        payload.extend([0xDE, 0xAD]);
+        rx.feed(&encode_frame_vec(T_INFO, &payload).unwrap(), 1.0);
+        let ev = events(&mut c);
+        let [RxEvent::Info(i)] = ev[..] else {
+            panic!("{ev:?}")
+        };
+        assert_eq!((i.layout, i.board_id()), (2, "esp32-devkit"));
     }
 
     #[test]

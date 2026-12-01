@@ -1,5 +1,5 @@
-//! `headless`: the bridge without a window. Same per-second lines and summary as `bridge.py --latency`, so
-//! a run here is comparable with a Python run on the same PC (design sections 4.4 and 12.2).
+//! `headless`: the bridge without a window. Same per-second lines and summary as the `--latency` mode of the
+//! Python bridge it replaced, so a run here stays comparable with the figures in `docs/LATENCY.md`.
 //!
 //! ```text
 //! cargo run -p bridge-core --release --example headless -- --port COM5 --seconds 60

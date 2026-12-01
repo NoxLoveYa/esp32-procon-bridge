@@ -233,6 +233,8 @@ fn main() {
             commands::list_devices,
             commands::select_port,
             commands::select_pad,
+            commands::select_board,
+            commands::detect_board,
             commands::get_latency_summary,
             commands::reset_latency,
             commands::firmware_info,

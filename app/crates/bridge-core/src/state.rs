@@ -10,15 +10,18 @@
 use std::any::Any;
 use std::sync::Arc;
 
+use procon_boards::DeviceFacts;
 use procon_protocol::{Stats, CONFIG_KEYS};
 use serde::Serialize;
 
+use crate::board::{self, BoardChoice, BoardInputs, DetectView, EspInfo};
 use crate::discovery::{PadBus, PadInfo, PortInfo};
 use crate::io::LiveState;
 use crate::pairing::PairStep;
 use crate::parse::Format;
 use crate::settings::Settings;
 use crate::stats::{estimate_ms, summarize, Window};
+use crate::touch::TouchLive;
 
 /// Where the bridge is, in one word (the page maps it to a headline, `ui/phase.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -35,6 +38,8 @@ pub enum Phase {
     /// Pad and ESP32 both there: INPUT frames flow.
     Streaming,
     Flashing,
+    /// The port is released while espflash reads the chip ("Detect board"); the ESP32 restarts at the end.
+    Detecting,
     /// The bridge cannot go on until the user acts (the input thread died, ...); see `error`.
     Error,
 }
@@ -71,10 +76,17 @@ pub struct EspState {
     pub port: String,
     pub chip: String,
     pub status: Option<SwitchStatus>,
-    /// `x.y.z` from the boot LOG; unknown until the board restarts while the app has the port.
+    /// `x.y.z` from the firmware's INFO frame, else from the boot LOG (which a legacy firmware only sends
+    /// when it restarts while the app has the port).
     pub firmware: Option<String>,
     /// A STATS frame of another length than 26 arrived: the firmware is older than this app.
     pub firmware_outdated: bool,
+    /// What the firmware's INFO frame said on this link: implementation, board, chip, BD address. `None` until
+    /// it answers (and for a legacy firmware).
+    pub info: Option<EspInfo>,
+    /// The protocol revision of the firmware: 2 or more when it answers INFO, 1 when it did not answer three
+    /// requests in 1.5 s (a legacy firmware, 0.2.x), `None` while the app is still asking.
+    pub protocol: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -149,6 +161,11 @@ pub struct BridgeState {
     pub eff_gap_ms: Option<u16>,
     pub candidates: Candidates,
     pub error: Option<String>,
+    /// The board the app works with and where that came from (override, firmware INFO, chip detection, a
+    /// guess); `None` when nothing says, or when the chip that was read cannot run the bridge.
+    pub board: Option<BoardChoice>,
+    /// The last "Detect board".
+    pub detect: DetectView,
 }
 
 impl BridgeState {
@@ -167,6 +184,11 @@ impl BridgeState {
             eff_gap_ms: None,
             candidates: Candidates::default(),
             error: None,
+            board: board::choose(&BoardInputs {
+                override_id: settings.devices.board.as_deref(),
+                ..BoardInputs::default()
+            }),
+            detect: DetectView::idle(),
         }
     }
 }
@@ -212,6 +234,8 @@ pub struct LivePs {
     pub hat: u8,
     /// `PadState::buttons_mask` bits.
     pub buttons: u32,
+    /// The two touch points as `[active, id, x, y]` (pad units: 1920 wide, 1080 high, 942 on a DualShock 4).
+    pub touch: [(bool, u8, u16, u16); 2],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -236,6 +260,8 @@ pub struct LiveFrame {
     pub imu: LiveImu,
     pub stalled: bool,
     pub pad_hz: f64,
+    /// The touchpad joystick's operating point; `None` unless the mode is joystick (design section 6.3).
+    pub touch: Option<TouchLive>,
     /// Hex of the last report, only while the Raw report view is open.
     pub raw: Option<String>,
 }
@@ -261,6 +287,7 @@ impl LiveFrame {
                 r2: p.r2,
                 hat: p.hat,
                 buttons: p.buttons_mask(),
+                touch: p.touch.map(|t| (t.active, t.id, t.x, t.y)),
             },
             sw: LiveSw {
                 buttons: [h[0], h[1], h[2]],
@@ -273,6 +300,7 @@ impl LiveFrame {
             },
             stalled: live.stalled,
             pad_hz,
+            touch: live.touch,
             raw: with_raw.then(|| {
                 live.raw_bytes()
                     .iter()
@@ -492,6 +520,14 @@ pub trait FlashRunner: Send + Sync {
         job: &FlashJob,
         progress: &mut dyn FnMut(FlashProgress),
     ) -> Result<(), String>;
+
+    /// Read the chip behind `port` with espflash (chip, revision, flash size, features, MAC): "Detect
+    /// board". Runs on the `flash-worker` thread with the port released; the board is reset once at the
+    /// end. The error text is shown to the user.
+    fn detect(&self, port: &str) -> Result<DeviceFacts, String> {
+        let _ = port;
+        Err("this build cannot read the chip of the board".to_string())
+    }
 }
 
 // ------------------------------------------------------------------ in/out
@@ -517,6 +553,10 @@ pub enum Command {
     /// `None` = automatic.
     SelectPort(Option<String>),
     SelectPad(Option<String>),
+    /// The board override (`devices.board`); `None` = automatic. The shell has checked that the id is offered.
+    SelectBoard(Option<String>),
+    /// "Detect board": release the port, read the chip with espflash, reset the board once, reopen the port.
+    DetectBoard,
     /// A device arrived or left (hot-plug callback): look again now.
     DevicesChanged,
     /// The window is shown: `live` events and PING run; hidden: they stop (unless "measure in
@@ -580,6 +620,48 @@ mod tests {
     }
 
     #[test]
+    fn the_live_frame_carries_the_touch_points_and_the_joystick_operating_point() {
+        use crate::parse::TouchPoint;
+        let mut live = LiveState::default();
+        live.pad.touch = [
+            TouchPoint {
+                active: true,
+                id: 5,
+                x: 1919,
+                y: 1079,
+            },
+            TouchPoint::default(),
+        ];
+        // default mode: no operating point, the key is null for the page
+        let v = serde_json::to_value(LiveFrame::from_live(&live, 250.0, false)).unwrap();
+        assert_eq!(
+            v["ps"]["touch"][0],
+            serde_json::json!([true, 5, 1919, 1079])
+        );
+        assert_eq!(v["ps"]["touch"][1], serde_json::json!([false, 0, 0, 0]));
+        assert!(v["touch"].is_null());
+        // joystick mode
+        live.touch = Some(TouchLive {
+            out: [0.5, -0.25],
+            m: 0.5,
+            c: 0.25,
+            speed: 0.75,
+        });
+        let f = LiveFrame::from_live(&live, 250.0, false);
+        assert_eq!(f.touch, live.touch);
+        let v = serde_json::to_value(&f).unwrap();
+        assert_eq!(v["touch"]["out"], serde_json::json!([0.5, -0.25]));
+        assert_eq!(
+            (
+                v["touch"]["m"].as_f64(),
+                v["touch"]["c"].as_f64(),
+                v["touch"]["speed"].as_f64()
+            ),
+            (Some(0.5), Some(0.25), Some(0.75))
+        );
+    }
+
+    #[test]
     fn the_state_serialises_with_the_field_names_and_values_of_the_page() {
         let s = BridgeState::stopped(&Settings::default());
         let v = serde_json::to_value(&s).unwrap();
@@ -590,15 +672,36 @@ mod tests {
         assert_eq!(v["config"][0]["key"], "gap");
         assert!(v["config"][0]["desired"].is_null());
         assert_eq!(v["candidates"]["pads"], serde_json::json!([]));
+        // nothing is known of the board before anything ran; the detection is idle
+        assert!(v["board"].is_null());
+        assert_eq!(v["detect"]["status"], "idle");
+        assert_eq!(v["detect"]["candidates"], serde_json::json!([]));
+        // the user's override is known at once
+        let mut chosen = Settings::default();
+        chosen.devices.board = Some("esp32-devkit".into());
+        let v = serde_json::to_value(BridgeState::stopped(&chosen)).unwrap();
+        assert_eq!(
+            v["board"],
+            serde_json::json!({
+                "id": "esp32-devkit",
+                "name": "ESP32 DevKit (ESP32-WROOM-32)",
+                "source": "override",
+                "known": true
+            })
+        );
+        assert_eq!(serde_json::to_value(Phase::Detecting).unwrap(), "detecting");
         let e = EspState {
             port: "COM5".into(),
             chip: "esp32".into(),
             status: Some(SwitchStatus { state: 4, leds: 1 }),
             firmware: None,
             firmware_outdated: false,
+            info: None,
+            protocol: None,
         };
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!(v["status"]["state"], 4);
+        assert!(v["info"].is_null() && v["protocol"].is_null());
         let p = LinkProblem {
             kind: LinkProblemKind::NoFirmwareAnswer,
             message: String::new(),

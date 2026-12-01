@@ -18,7 +18,7 @@ export interface PhaseView {
   dot: "" | "live" | "standby" | "warn" | "error";
 }
 
-export const HOLDERS = "Close pc/bridge.py, the PlatformIO monitor, the Arduino IDE or a flasher that uses it.";
+export const HOLDERS = "Close the headless bridge, the PlatformIO monitor, the Arduino IDE or a flasher that uses it.";
 export const PAIR_STEPS = "on the Switch 2 open Controllers › Change Grip/Order, then press L + R";
 
 const WORDS: Record<Phase, string> = {
@@ -28,6 +28,7 @@ const WORDS: Record<Phase, string> = {
   ready: "Ready",
   streaming: "Streaming",
   flashing: "Flashing",
+  detecting: "Detecting",
   error: "Error",
 };
 
@@ -37,6 +38,7 @@ function dotOf(phase: Phase): PhaseView["dot"] {
     case "ready": return "standby";
     case "searching":
     case "link-open":
+    case "detecting":
     case "flashing": return "warn";
     case "error": return "error";
     default: return "";
@@ -55,6 +57,8 @@ export function describe(b: BridgeState): PhaseView {
     dot: dotOf(b.phase),
   });
 
+  // The port is released while espflash reads the chip, whether the bridge runs or not.
+  if (b.phase === "detecting") return view("Reading the chip of the board: the ESP32 restarts", "busy", null);
   if (!b.running) return view("Stopped", "neutral", act("start", "Start"));
   if (b.phase === "flashing") return view("Flashing firmware: do not unplug the board", "busy", null);
   if (b.error) return view(b.error, "error", act("retry", "Retry"));
@@ -69,6 +73,10 @@ export function describe(b: BridgeState): PhaseView {
   if (problem?.kind === "port-busy") {
     const port = esp?.port ?? b.candidates.ports[0]?.name ?? "The COM port";
     return view(`${port} is used by another program`, "warn", act("retry", "Retry"), problem.message || HOLDERS);
+  }
+  // A chip that was read and cannot run the bridge: flashing would not help, so no flash action
+  if (b.board === null && b.detect.status === "unsupported") {
+    return view("This board's chip cannot run the bridge", "warn", null, b.detect.message);
   }
   if (problem?.kind === "no-firmware-answer") {
     return view("The board answers but runs no bridge firmware", "warn", act("flash", "Flash firmware"), problem.message);

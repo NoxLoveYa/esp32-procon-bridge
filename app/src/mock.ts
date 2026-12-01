@@ -1,6 +1,10 @@
 import type {
+  BoardChoice,
+  BoardOption,
   BridgeState,
   ConfigKeyDef,
+  DetectView,
+  EspInfo,
   EspStats,
   FirmwareManifest,
   FlashProgress,
@@ -12,10 +16,13 @@ import type {
   PortInfo,
   Settings,
   SwitchState,
+  TouchCfg,
   Transport,
   WindowControls,
 } from "./api";
+import { combineSticks, MockTouch, touchBytes } from "./mockTouch";
 import { PS_BIT, type PadButton } from "./ui/pad";
+import { defaultTouchpad, validateTouchpad } from "./ui/touchForm";
 
 /**
  * The fake backend (docs/APP-DESIGN.md section 10.4). It is a small Rust supervisor in miniature: a world (which devices are
@@ -42,6 +49,10 @@ export const SCENARIOS = [
   ["no-esp", "No ESP32 found"],
   ["port-busy", "COM port used by another program"],
   ["no-firmware", "Board without bridge firmware"],
+  ["c-firmware", "C firmware 0.3.0 (reports its board with INFO; the bundle is Rust)"],
+  ["legacy-firmware", "Legacy firmware 0.2.0 (no INFO, protocol 1)"],
+  ["detected", "Board without firmware: chip read, one board fits"],
+  ["unsupported-chip", "Board with an ESP32-S3: cannot run the bridge"],
   ["outdated", "Firmware older than the app"],
   ["no-controller", "No controller (receiver in PC mode)"],
   ["flashing", "Flashing firmware"],
@@ -62,6 +73,12 @@ export interface World {
   stalled: boolean;
   /** The next flash fails to reach the ROM bootloader. */
   flashFails: boolean;
+  /** What runs on the board: the C firmware 0.3.0 and the Rust 0.4.0 (the bundle's) answer INFO; 0.2.x (legacy) does not. */
+  fw: "c" | "rust" | "legacy";
+  /** The chip behind the USB-serial bridge. An ESP32-S3 cannot run the bridge. */
+  chip: "esp32" | "esp32s3";
+  /** The board id the firmware's INFO reports (a test sets one the registry does not have). */
+  infoBoard: string;
 }
 
 const DUALSENSE: PadInfo = { path: "\\\\?\\hid#vid_054c&pid_0ce6&col01#mock", name: "DualSense Wireless Controller", vid: 0x054c, pid: 0x0ce6, bus: "usb" };
@@ -70,17 +87,34 @@ const PORT: PortInfo = { name: "COM5", vid: 0x10c4, pid: 0xea60, description: "S
 const PC_MODE_HINT = "The SCUF receiver is in PC mode: switch it to PS5 mode for gyro.";
 
 const FW_VERSION = "0.4.0";
+const DEVKIT = "esp32-devkit";
+const DEVKIT_NAME = "ESP32 DevKit (ESP32-WROOM-32)";
+const SEGMENTS = [
+  { file: `${DEVKIT}/bootloader.bin`, offset: 0x1000, sha256: "9f2c0e7a51d4b8a63c1f0d92e47b5a8860c3de14f7a29b0e5d68c13a47f2b9d0" },
+  { file: `${DEVKIT}/partitions.bin`, offset: 0x8000, sha256: "5b1e44c0a97d3f28e6b0a41c9d57e2f38a60c4b1d9e7f5a32c80b6d14e9a7c53" },
+  { file: `${DEVKIT}/firmware.bin`, offset: 0x10000, sha256: "c3a87d51e0f2946b8d1c5a73e9f04b26a8d3c7e1f5902b64a0d8e3c7b15f9a42" },
+];
+/** The bundle of the app: the Rust firmware 0.4.0, one image set per board (schema 2). */
 const MANIFEST: FirmwareManifest = {
   version: FW_VERSION,
   git: "a1b2c3d",
   chip: "esp32",
   flash_size: "4MB",
-  segments: [
-    { file: "bootloader.bin", offset: 0x1000, sha256: "9f2c0e7a51d4b8a63c1f0d92e47b5a8860c3de14f7a29b0e5d68c13a47f2b9d0" },
-    { file: "partitions.bin", offset: 0x8000, sha256: "5b1e44c0a97d3f28e6b0a41c9d57e2f38a60c4b1d9e7f5a32c80b6d14e9a7c53" },
-    { file: "firmware.bin", offset: 0x10000, sha256: "c3a87d51e0f2946b8d1c5a73e9f04b26a8d3c7e1f5902b64a0d8e3c7b15f9a42" },
-  ],
+  segments: SEGMENTS,
+  impl: "rust",
+  protocol: 2,
+  boards: [{ id: DEVKIT, name: DEVKIT_NAME, chip: "esp32", flash_size: "4MB", segments: SEGMENTS }],
 };
+/** The boards of the registry (`boards/<id>/board.toml`): what the override list offers. */
+const BOARDS: BoardOption[] = [{ id: DEVKIT, name: DEVKIT_NAME, status: "supported", chip: "esp32" }];
+const BD_ADDR = "7C:BB:8A:13:D7:21";
+const S3_MESSAGE =
+  "ESP32-S3 has Bluetooth LE only, not Bluetooth Classic, which a Switch Pro Controller needs. Use a classic ESP32 board (ESP32-WROOM-32).";
+const CHIP_FACTS: Record<World["chip"], { chip: string; summary: string; mac: string }> = {
+  esp32: { chip: "esp32", summary: "ESP32 v3.1, 4MB, 2 cores", mac: "7c:bb:8a:13:d7:20" },
+  esp32s3: { chip: "esp32s3", summary: "ESP32-S3 v0.1, 8MB, 2 cores", mac: "f0:9e:9e:aa:bb:cc" },
+};
+const IDLE_DETECT: DetectView = { status: "idle", message: null, facts: null, candidates: [] };
 const SEGMENT_BYTES: [string, number][] = [["bootloader.bin", 25_000], ["partitions.bin", 3_072], ["firmware.bin", 880_000]];
 
 export const SCHEMA: ConfigKeyDef[] = [
@@ -95,16 +129,30 @@ const FIRMWARE_DEFAULT: Record<string, number> = { gap: 8, mode: 0, gyro: 1, sni
 
 export const defaultSettings = (): Settings => ({
   version: 1,
-  mapping: { layout: "positional", deadzone: 0, trigger_threshold: 30, rumble: true },
+  mapping: { layout: "positional", deadzone: 0, trigger_threshold: 30, rumble: true, touchpad: defaultTouchpad() },
   esp: {},
-  devices: { port: null, pad: null, vidpid: null, format: null, last_port: null },
+  devices: { port: null, pad: null, vidpid: null, format: null, last_port: null, board: null },
   app: { auto_start_bridge: true, close_to_tray: true, measure_in_background: false, autostart_defaulted: true },
 });
 
-const baseWorld = (): World => ({ pad: DUALSENSE, omega: false, hint: null, port: "ok", outdated: false, paired: true, stalled: false, flashFails: false });
+const baseWorld = (): World => ({
+  pad: DUALSENSE,
+  omega: false,
+  hint: null,
+  port: "ok",
+  outdated: false,
+  paired: true,
+  stalled: false,
+  flashFails: false,
+  fw: "rust",
+  chip: "esp32",
+  infoBoard: DEVKIT,
+});
 
 type Stage = "off" | "searching" | "link-open" | "ready";
-type Tag = "link" | "pair" | "flash";
+type Tag = "link" | "pair" | "flash" | "detect" | "info";
+/** The firmware's INFO exchange on this link: asking (three requests, 0.5 s apart), answered, or given up on (legacy). */
+type InfoState = "asking" | "info" | "legacy";
 interface Task {
   at: number;
   tag: Tag;
@@ -124,8 +172,11 @@ const BUTTON_ORDER: PadButton[] = ["cross", "circle", "square", "triangle", "l1"
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const byte = (v: number) => clamp(Math.round(v), 0, 255);
 
-/** pc/convert.py `_axis` then `stick_to_switch` with deadzone 0, for the fake pad. */
-function toSwitch(x: number, y: number): [number, number] {
+/**
+ * the Python reference's convert.py `_axis` then `stick_to_switch` with deadzone 0, for the fake pad. `touch` is what the
+ * touchpad adds when this is its target stick (joystick mode): joined to the physical vector before the 12-bit rounding.
+ */
+function toSwitch(x: number, y: number, touch?: { out: [number, number]; combine: "add" | "max" }): [number, number] {
   const ax = (v: number) => (v >= 128 ? (v - 128) / 127 : (v - 128) / 128);
   let nx = ax(x);
   let ny = 0 - ax(y);
@@ -135,11 +186,12 @@ function toSwitch(x: number, y: number): [number, number] {
     nx *= k;
     ny *= k;
   }
+  if (touch) [nx, ny] = combineSticks([nx, ny], touch.out, touch.combine);
   const to12 = (n: number) => clamp(Math.round(2048 + n * 1792), 0, 4095);
   return [to12(nx), to12(ny)];
 }
 
-/** pc/convert.py `map_buttons`, with the same bits. */
+/** the Python reference's convert.py `map_buttons`, with the same bits. */
 function toSwitchButtons(buttons: number, hat: number, l2: number, r2: number, layout: "positional" | "label", threshold: number): [number, number, number] {
   const down = (b: PadButton) => (buttons & (1 << PS_BIT[b])) !== 0;
   const [Y, X, B, A, R, ZR] = [0x01, 0x02, 0x04, 0x08, 0x40, 0x80];
@@ -167,9 +219,16 @@ function toSwitchButtons(buttons: number, hat: number, l2: number, r2: number, l
   return [right, shared, left];
 }
 
+/** `convert.rs` `apply_click`: in joystick mode the touchpad click is Capture, a press of the target stick, or nothing. */
+function applyClick(b: [number, number, number], touchpad: boolean, t: TouchCfg): [number, number, number] {
+  if (t.mode !== "joystick" || t.click === "capture") return b;
+  const shared = (b[1] & ~0x20) | (t.click === "stick" && touchpad ? (t.stick === "left" ? 0x08 : 0x04) : 0);
+  return [b[0], shared, b[2]];
+}
+
 const hex = (bytes: number[]) => bytes.map((b) => (b & 0xff).toString(16).padStart(2, "0")).join("");
 
-/** A fake DualSense report 0x01 (64 bytes), laid out as pc/parsers.py documents it. */
+/** A fake DualSense report 0x01 (64 bytes), laid out as the Python reference's parsers.py documents it. */
 function rawReport(f: LiveFrame, seq: number, t: number): string {
   const r = new Array<number>(64).fill(0);
   const b = f.ps.buttons;
@@ -185,6 +244,8 @@ function rawReport(f: LiveFrame, seq: number, t: number): string {
   };
   f.imu.gyro.forEach((v, i) => s16(16 + i * 2, v));
   f.imu.accel.forEach((v, i) => s16(22 + i * 2, v));
+  // the two touch points at common +32 (data[33..41]), as a DualSense on USB has them
+  f.ps.touch.forEach((p, i) => touchBytes(p).forEach((byte, k) => (r[33 + i * 4 + k] = byte)));
   const ts = Math.round((t * 1000) / 0.333) >>> 0;
   r[28] = ts & 0xff; r[29] = (ts >> 8) & 0xff; r[30] = (ts >> 16) & 0xff; r[31] = (ts >> 24) & 0xff;
   return hex(r);
@@ -221,11 +282,21 @@ export class MockBackend {
   problem: BridgeState["link_problem"] = null;
   error: string | null = null;
   deviceFirmware: string | null = null;
+  /** The INFO exchange on the current link (`begin` starts it when the firmware answers STATUS). */
+  infoState: InfoState = "asking";
+  /** The last "Detect board": the chip espflash read, and whether the registry has a board for it. */
+  detect: DetectView = IDLE_DETECT;
+  /** A chip reading holds the port. */
+  detecting = false;
+  /** The board was flashed and has not been reached since: its boot line went by while the port was closed. */
+  private afterFlash = false;
   autostart = false;
   rawOpen = false;
   flashing: FlashRun | null = null;
   /** The latency seconds since the last reset, for "Copy summary". */
   seconds: LatencySecond[] = [];
+  /** The fake pad's finger and the touchpad joystick's maths (`mockTouch.ts`). */
+  readonly touch = new MockTouch();
 
   private tasks: Task[] = [];
   private listeners = new Map<string, Set<Handler>>();
@@ -350,21 +421,61 @@ export class MockBackend {
 
   // --- the state ---
 
+  /** What INFO says right now: only a firmware that answers it, once it has. */
+  private info(): EspInfo | null {
+    const w = this.world;
+    if (this.stage !== "ready" || this.infoState !== "info" || w.fw === "legacy") return null;
+    return {
+      version: w.fw === "rust" ? FW_VERSION : "0.3.0",
+      implementation: w.fw,
+      board_id: w.infoBoard,
+      chip: "esp32",
+      chip_revision: "v3.1",
+      bd_addr: BD_ADDR,
+      build_tag: w.fw === "rust" ? "8950b84" : null,
+      debug_build: false,
+      dirty_build: false,
+      debug_commands: false,
+      status_led: false,
+      protocol: 2,
+    };
+  }
+
+  /** The board the app works with: override, firmware INFO, chip detection, then a guess (V2-DESIGN 5.6). */
+  private board(): BoardChoice | null {
+    const make = (id: string, source: BoardChoice["source"]): BoardChoice => {
+      const known = BOARDS.find((b) => b.id === id);
+      return { id, name: known?.name ?? id, source, known: known !== undefined };
+    };
+    const override = this.settings.devices.board;
+    if (override && BOARDS.some((b) => b.id === override)) return make(override, "override");
+    const info = this.info();
+    if (info) return make(info.board_id, "firmware");
+    if (this.detect.status === "found" && this.detect.candidates.length > 0) return make(this.detect.candidates[0].id, "detected");
+    if (this.detect.status === "unsupported") return null;
+    if (this.stage === "ready" && this.infoState === "legacy") return make(DEVKIT, "assumed");
+    // the only board that uses a CP210x
+    if (this.world.port !== "none" && (this.stage === "link-open" || this.stage === "ready" || this.detecting)) return make(DEVKIT, "assumed");
+    return null;
+  }
+
   snapshot(): BridgeState {
     const w = this.world;
     const flashing = this.flashing !== null;
     const portOpen = this.stage === "link-open" || this.stage === "ready";
     const padOpen = this.running && w.pad !== null;
     const streaming = this.stage === "ready" && this.sw === 4 && padOpen;
-    const phase: BridgeState["phase"] = !this.running
-      ? "stopped"
-      : flashing
-        ? "flashing"
-        : this.error
-          ? "error"
-          : this.stage === "ready"
-            ? streaming ? "streaming" : "ready"
-            : this.stage === "link-open" ? "link-open" : "searching";
+    const phase: BridgeState["phase"] = this.detecting
+      ? "detecting"
+      : !this.running
+        ? "stopped"
+        : flashing
+          ? "flashing"
+          : this.error
+            ? "error"
+            : this.stage === "ready"
+              ? streaming ? "streaming" : "ready"
+              : this.stage === "link-open" ? "link-open" : "searching";
     const status = this.stage === "ready" ? { state: this.sw, leds: this.leds } : null;
     const reported = (name: string) => this.settings.esp[name] ?? FIRMWARE_DEFAULT[name];
     return {
@@ -384,10 +495,18 @@ export class MockBackend {
         : null,
       controller_hint: this.running ? w.hint : null,
       esp:
-        this.running && portOpen && !flashing
-          ? { port: PORT.name, chip: "ESP32", status, firmware: this.deviceFirmware, firmware_outdated: this.stage === "ready" && w.outdated }
+        this.running && portOpen && !flashing && !this.detecting
+          ? {
+              port: PORT.name,
+              chip: "esp32",
+              status,
+              firmware: this.info()?.version ?? this.deviceFirmware,
+              firmware_outdated: this.stage === "ready" && w.outdated,
+              info: this.info(),
+              protocol: this.stage !== "ready" || this.infoState === "asking" ? null : this.infoState === "info" ? 2 : 1,
+            }
           : null,
-      link_problem: this.running && !flashing ? this.problem : null,
+      link_problem: this.running && !flashing && !this.detecting ? this.problem : null,
       pairing: this.pairing,
       config: SCHEMA.map((k) => ({
         key: k.name,
@@ -398,6 +517,8 @@ export class MockBackend {
       eff_gap_ms: this.stage === "ready" ? Math.max(reported("gap"), 4) : null,
       candidates: { pads: w.pad ? [w.pad] : [], ports: w.port === "none" ? [] : [PORT] },
       error: this.running ? this.error : null,
+      board: this.board(),
+      detect: this.detect,
     };
   }
 
@@ -414,8 +535,9 @@ export class MockBackend {
 
   private begin(instant: boolean, holdAt: SwitchState | null = null) {
     const w = this.world;
-    this.cancel("link");
+    this.cancel("link", "info");
     this.stage = "searching";
+    this.infoState = "asking";
     this.sw = 0;
     this.leds = 0;
     this.problem = null;
@@ -437,11 +559,48 @@ export class MockBackend {
       step(500, () => {
         this.stage = "ready";
         this.sw = 0;
-        this.log("esp32", `procon-bridge ${w.outdated ? "0.2.0" : FW_VERSION} boot, reset reason 1`);
-        this.deviceFirmware = w.outdated ? "0.2.0" : FW_VERSION;
+        this.askInfo(instant);
         this.commit();
         if (w.paired) this.reconnect(instant, holdAt);
       });
+    });
+  }
+
+  /**
+   * The first STATUS arrived: the app asks the firmware what it is (COMMAND 0x03). A firmware of protocol 2 answers at once; a legacy one
+   * (0.2.x) logs `command: unknown 0x03`, which the app hides, and after three requests 0.5 s apart it is a legacy firmware.
+   */
+  private askInfo(instant: boolean) {
+    const w = this.world;
+    this.cancel("info");
+    // The firmware prints its boot line when it boots; the app sees it only when it has the port at that moment. After a flash the
+    // board booted with the port closed, so the version has to come from INFO.
+    const sawBoot = !this.afterFlash;
+    this.afterFlash = false;
+    if (w.fw !== "legacy") {
+      this.infoState = "info";
+      this.deviceFirmware = this.info()?.version ?? null;
+      const i = this.info();
+      if (i) {
+        this.log("app", `firmware: ${i.implementation === "rust" ? "Rust" : "C"} ${i.version}${i.build_tag ? ` (${i.build_tag})` : ""}, board ${i.board_id}, ESP32 ${i.chip_revision}, BD address ${i.bd_addr}`);
+        if (sawBoot) this.log("esp32", `procon-bridge ${i.version} boot, reset reason 1`);
+      }
+      return;
+    }
+    // A legacy firmware's boot line is only seen when it restarts with the app attached: the outdated scenario shows it.
+    if (w.outdated) {
+      this.log("esp32", "procon-bridge 0.2.0 boot, reset reason 1");
+      this.deviceFirmware = "0.2.0";
+    }
+    if (instant) {
+      this.infoState = "legacy";
+      return;
+    }
+    this.infoState = "asking";
+    this.schedule("info", 1500, () => {
+      this.infoState = "legacy";
+      this.log("app", "firmware: no INFO answer, a legacy firmware (protocol 1); the board is assumed");
+      this.commit();
     });
   }
 
@@ -463,6 +622,10 @@ export class MockBackend {
 
   start() {
     if (this.running) return;
+    if (this.detecting) {
+      this.log("app", "bridge: start ignored while the board is being read");
+      return;
+    }
     this.running = true;
     this.error = null;
     this.bridgeStartedAt = this.now;
@@ -482,7 +645,11 @@ export class MockBackend {
 
   stop() {
     if (this.flashing) throw "A flash is running: wait for it to finish.";
-    this.cancel("link", "pair");
+    if (this.detecting) {
+      this.log("app", "bridge: stop ignored while the board is being read");
+      return;
+    }
+    this.cancel("link", "pair", "info");
     this.running = false;
     this.stage = "off";
     this.sw = 0;
@@ -555,8 +722,13 @@ export class MockBackend {
 
   /** Puts the world and the bridge in one of the states of the design, at once (no walk through the steps before it). */
   scenario(name: ScenarioName) {
-    this.cancel("link", "pair", "flash");
+    this.cancel("link", "pair", "flash", "detect", "info");
     this.flashing = null;
+    this.detecting = false;
+    this.detect = IDLE_DETECT;
+    this.settings.devices.board = null;
+    this.deviceFirmware = null;
+    this.touch.reset();
     this.world = baseWorld();
     this.pairing = { step: "idle", message: null };
     this.error = null;
@@ -575,7 +747,11 @@ export class MockBackend {
       case "no-esp": this.world.port = "none"; break;
       case "port-busy": this.world.port = "busy"; break;
       case "no-firmware": this.world.port = "no-firmware"; break;
-      case "outdated": this.world.outdated = true; break;
+      case "c-firmware": this.world.fw = "c"; break;
+      case "legacy-firmware": this.world.fw = "legacy"; break;
+      case "detected": this.world.port = "no-firmware"; break;
+      case "unsupported-chip": this.world.port = "no-firmware"; this.world.chip = "esp32s3"; break;
+      case "outdated": this.world.outdated = true; this.world.fw = "legacy"; break;
       case "no-controller": this.world.pad = null; this.world.hint = PC_MODE_HINT; this.world.paired = false; break;
       case "error":
         this.error = "The controller thread stopped: HID read failed (device removed). Unplug and replug the receiver, then Retry.";
@@ -593,9 +769,49 @@ export class MockBackend {
         this.pairing = { step: "discoverable", message: null };
       }
       if (name === "flashing") void this.startFlash(false, true).catch(() => {});
+      // the chip was read already (the scenario shows its result)
+      if (name === "detected" || name === "unsupported-chip") this.detect = this.readChip();
     }
     this.seconds = [];
     this.commit();
+  }
+
+  // --- board detection ---
+
+  /** What espflash reads and the registry says of it (`procon-boards::Registry::classify`). */
+  private readChip(): DetectView {
+    const facts = CHIP_FACTS[this.world.chip];
+    if (this.world.chip !== "esp32") return { status: "unsupported", message: S3_MESSAGE, facts, candidates: [] };
+    return { status: "found", message: null, facts, candidates: BOARDS };
+  }
+
+  /** "Detect board": the port is released, espflash reads the chip, the board restarts once, the bridge reopens the port. */
+  private startDetect() {
+    if (this.flashing || this.detecting) {
+      this.log("app", "detect board: busy with the firmware or the chip already");
+      return;
+    }
+    if (this.world.port === "none") {
+      this.detect = { status: "failed", message: "no ESP32 port found: plug in the board", facts: null, candidates: [] };
+      this.commit();
+      return;
+    }
+    this.cancel("link", "pair", "info");
+    this.stage = "off";
+    this.pairing = { step: "idle", message: null };
+    this.detecting = true;
+    this.detect = { status: "running", message: null, facts: null, candidates: [] };
+    this.log("app", `detect board: reading the chip on ${PORT.name}; the ESP32 restarts and the Switch link drops for a few seconds`);
+    this.commit();
+    this.schedule("detect", 2500, () => {
+      this.detecting = false;
+      this.detect = this.readChip();
+      const d = this.detect;
+      this.log("app", `detect board: ${d.facts?.summary} on ${PORT.name}`);
+      this.log("app", d.status === "unsupported" ? `detect board: ${d.message}` : `detect board: fits ${d.candidates.map((c) => c.id).join(", ")}`);
+      if (this.running) this.begin(false);
+      this.commit();
+    });
   }
 
   // --- flashing ---
@@ -608,6 +824,24 @@ export class MockBackend {
   /** `hold`: stop at 40 % of the app image (the "Flashing" scenario). */
   private startFlash(erase: boolean, hold = false): Promise<void> {
     if (this.world.port === "none") return Promise.reject("No ESP32 found to flash: plug in the board.");
+    if (this.detecting) return Promise.reject("The board is being read: try again in a few seconds.");
+    // The board of the flash: an override, the firmware's INFO and a chip reading are certain; a guess is confirmed by reading the chip
+    // first (`commands.rs` `board_for_flash`), and a chip that cannot run the bridge refuses with its sentence.
+    if (!hold) {
+      const first = this.board();
+      if (first === null || first.source === "assumed") {
+        this.detect = this.readChip();
+        this.log("app", `detect board: ${this.detect.facts?.summary} on ${PORT.name}`);
+      }
+      const board = this.board();
+      if (board === null && this.detect.status === "unsupported") {
+        this.commit();
+        return Promise.reject(this.detect.message ?? "This chip cannot run the bridge.");
+      }
+      if (board && !board.known) {
+        return Promise.reject(`The firmware says its board is "${board.id}", which this app does not know. Choose a board under Board, or use "Flash from file" with an image for it.`);
+      }
+    }
     return new Promise<void>((resolve, reject) => {
       this.flashing = { erase, resolve, reject };
       this.cancel("link", "pair");
@@ -653,6 +887,9 @@ export class MockBackend {
         }
         this.deviceFirmware = FW_VERSION;
         this.world.outdated = false;
+        this.world.fw = MANIFEST.impl === "c" ? "c" : "rust"; // the bundle's firmware answers INFO: the version shows without a boot line
+        this.infoState = "asking";
+        this.afterFlash = true;
         if (this.world.port === "no-firmware") this.world.port = "ok";
         this.finishFlash(`flash: done, the board boots procon-bridge ${FW_VERSION}`, null);
       });
@@ -674,7 +911,19 @@ export class MockBackend {
 
   private tickLive() {
     if (!this.running || !this.world.pad) return;
+    this.touch.step(this.now / 1000, 1 / 30, this.settings.mapping.touchpad);
     this.emit("live", this.frameAt(this.now));
+  }
+
+  /** Changes what is plugged in or flashed (the firmware, the chip, the board INFO reports) and tells the page. */
+  setWorld(patch: Partial<World>): void {
+    Object.assign(this.world, patch);
+    this.commit();
+  }
+
+  /** The person's finger on the fake touchpad (the live view's plot): `x` and `y` are 0..1 of the pad; `down` false lifts it. */
+  touchAt(down: boolean, x: number, y: number): void {
+    this.touch.touchAt(down, x, y);
   }
 
   frameAt(tms: number): LiveFrame {
@@ -696,16 +945,21 @@ export class MockBackend {
     if (r2 >= 250) buttons |= 1 << PS_BIT.r2;
     const gyro = w.stalled ? [0, 0, 0] : [40 * Math.sin(s * 1.1), 25 * Math.sin(s * 0.7 + 1), 60 * Math.sin(s * 0.5)].map((d) => Math.round(d * (13371 / 936)));
     const accel = [-688 + 300 * Math.sin(s * 0.5), 150 * Math.sin(s * 0.4 + 2), 4038 + 120 * Math.cos(s * 0.5)].map(Math.round);
+    const t = this.settings.mapping.touchpad;
+    const touch = this.touch.frame;
+    // the touchpad adds to its target stick only in joystick mode
+    const add = (which: "left" | "right") => (t.mode === "joystick" && t.stick === which ? { out: touch.out, combine: t.combine } : undefined);
     const frame: LiveFrame = {
-      ps: { lx, ly, rx, ry, l2, r2, hat, buttons },
+      ps: { lx, ly, rx, ry, l2, r2, hat, buttons, touch: touch.points },
       sw: {
-        buttons: toSwitchButtons(buttons, hat, l2, r2, layout, this.settings.mapping.trigger_threshold),
-        ls: toSwitch(lx, ly),
-        rs: toSwitch(rx, ry),
+        buttons: applyClick(toSwitchButtons(buttons, hat, l2, r2, layout, this.settings.mapping.trigger_threshold), (buttons & (1 << PS_BIT.touchpad)) !== 0, t),
+        ls: toSwitch(lx, ly, add("left")),
+        rs: toSwitch(rx, ry, add("right")),
       },
       imu: { accel: accel as [number, number, number], gyro: gyro as [number, number, number] },
       stalled: w.stalled,
       pad_hz: 250,
+      touch: touch.live,
       raw: null,
     };
     if (this.rawOpen) frame.raw = rawReport(frame, this.seq++, s);
@@ -764,6 +1018,8 @@ export class MockBackend {
     if (m.layout !== "positional" && m.layout !== "label") throw "The layout must be positional or label.";
     if (!(m.deadzone >= 0 && m.deadzone < 0.9)) throw "The deadzone must be at least 0 and below 0.9.";
     if (!Number.isInteger(m.trigger_threshold) || m.trigger_threshold < 0 || m.trigger_threshold > 255) throw "The trigger threshold must be a whole number from 0 to 255.";
+    const bad = validateTouchpad(m.touchpad);
+    if (bad) throw bad;
     for (const [name, value] of Object.entries(s.esp)) {
       const def = SCHEMA.find((k) => k.name === name);
       if (!def) throw `${name} is not an ESP32 setting.`;
@@ -807,6 +1063,7 @@ export class MockBackend {
         next.devices.port = this.settings.devices.port;
         next.devices.pad = this.settings.devices.pad;
         next.devices.last_port = this.settings.devices.last_port;
+        next.devices.board = this.settings.devices.board;
         next.app.autostart_defaulted = this.settings.app.autostart_defaulted;
         this.settings = next;
         for (const [k, v] of Object.entries(next.esp)) {
@@ -828,7 +1085,18 @@ export class MockBackend {
       case "select_pad": this.settings.devices.pad = (args.id as string | null) ?? null; this.settingsChanged(); return;
       case "get_latency_summary": return this.summary();
       case "reset_latency": this.seconds = []; return;
-      case "firmware_info": return { bundled: MANIFEST, device: this.deviceFirmware };
+      case "firmware_info": return { bundled: MANIFEST, device: this.info()?.version ?? this.deviceFirmware, boards: BOARDS };
+      case "select_board": {
+        const id = (args.id as string | null) ?? null;
+        if (id !== null && !BOARDS.some((b) => b.id === id)) throw `unknown board '${id}': choose Automatic or one of the boards of the list`;
+        this.settings.devices.board = id;
+        this.settingsChanged();
+        this.commit();
+        return;
+      }
+      case "detect_board":
+        if (this.flashing) throw "A flash is running: wait for it to finish.";
+        return this.startDetect();
       case "pick_firmware": return "C:\\Users\\you\\procon\\firmware\\.pio\\build\\esp32dev";
       case "flash_firmware": {
         if (this.flashing) throw "A flash is already running.";

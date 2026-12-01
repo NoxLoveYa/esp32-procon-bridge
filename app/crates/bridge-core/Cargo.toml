@@ -15,6 +15,8 @@ hid-native = ["hidapi/windows-native"]
 
 [dependencies]
 procon-protocol = { workspace = true }
+# The board registry: port candidates (USB bridges), the board of an INFO frame or a detected chip.
+procon-boards = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] }  # settings.json floats must round-trip
 thiserror = { workspace = true }

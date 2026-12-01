@@ -34,7 +34,7 @@ pub enum FlashError {
     /// Another program holds the port.
     #[error(
         "{port} is busy. Close the program that uses it (a serial monitor, PlatformIO, \
-         the Arduino IDE, another flasher or pc/bridge.py) and retry."
+         the Arduino IDE, another flasher or the headless bridge) and retry."
     )]
     PortBusy {
         /// Port name.
@@ -54,18 +54,26 @@ pub enum FlashError {
         /// Driver message.
         message: String,
     },
-    /// The chip is not an original ESP32.
-    #[error("The board has an {found}: no Bluetooth Classic, only the original ESP32 works.")]
-    WrongChip {
-        /// Chip the ROM reported.
-        found: String,
+    /// The connected chip cannot take the image of the chosen board (another family, a chip with
+    /// no Bluetooth Classic, another core count, too little flash). The text is the sentence of
+    /// `procon-boards` as it is; nothing was written.
+    #[error("{0}")]
+    Device(String),
+    /// No board of the registry has this id.
+    #[error("Board {id:?} is not known to this app (known boards: {known}).")]
+    UnknownBoard {
+        /// Id that was asked for.
+        id: String,
+        /// Ids of the registry, comma separated.
+        known: String,
     },
-    /// The flash chip is smaller than the layout needs.
-    #[error("The flash is {bytes} bytes: the firmware needs at least 4 MB.")]
-    FlashTooSmall {
-        /// Detected size.
-        bytes: u32,
-    },
+    /// The chip could not be read after the ROM loader answered.
+    #[error("Cannot read the chip information: {0}")]
+    Detect(String),
+    /// Staging a bundle failed (`stage` example): missing or conflicting builds, a file that
+    /// cannot be written.
+    #[error("Cannot stage the firmware: {0}")]
+    Stage(String),
     /// Erasing the NVS range failed.
     #[error("Erasing the pairing and settings failed: {0}")]
     Erase(String),
@@ -94,8 +102,10 @@ impl FlashError {
             FlashError::PortBusy { .. } => "port-busy",
             FlashError::PortOpen { .. } => "port-open",
             FlashError::Connect { .. } => "connect",
-            FlashError::WrongChip { .. } => "wrong-chip",
-            FlashError::FlashTooSmall { .. } => "flash-too-small",
+            FlashError::Device(_) => "device-refused",
+            FlashError::UnknownBoard { .. } => "unknown-board",
+            FlashError::Detect(_) => "detect",
+            FlashError::Stage(_) => "stage",
             FlashError::Erase(_) => "erase",
             FlashError::Write(_) => "write",
             FlashError::Verify => "verify",
@@ -103,14 +113,12 @@ impl FlashError {
     }
 }
 
-/// Failure while the ROM loader is being reached: chip mismatch is its own error, everything else
-/// is a sync failure (wrong boot mode, timeout, no auto-reset).
+/// Failure while the ROM loader is being reached: a sync failure (wrong boot mode, timeout, no
+/// auto-reset). The chip is not forced, so there is no chip mismatch here: whether the chip
+/// fits the board is the job of `Board::check_device`.
 pub(crate) fn classify_connect(err: espflash::Error) -> FlashError {
-    match err {
-        espflash::Error::ChipMismatch(_, found) => FlashError::WrongChip { found },
-        other => FlashError::Connect {
-            message: other.to_string(),
-        },
+    FlashError::Connect {
+        message: err.to_string(),
     }
 }
 

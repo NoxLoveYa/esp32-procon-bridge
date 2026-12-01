@@ -1,26 +1,31 @@
-//! The flash job: open the port, reach the ROM loader, check chip and flash, erase `nvs` when
-//! asked, write the three images, verify, reset.
+//! The flash job: open the port, reach the ROM loader, read the chip, refuse a chip that does not
+//! fit the board, erase `nvs` when asked, write the three images, verify, reset.
 //!
 //! espflash's `Connection` needs a real serial port, so the job logic runs against the small
 //! [`Target`] trait. The real implementation wraps `espflash::flasher::Flasher`; the tests use a
 //! fake that records every call.
+//!
+//! [`EspFlasher::detect`] is the same connection without a flash: it reads the chip facts
+//! (`procon_boards::DeviceFacts`) so the app can pick a board before flashing.
 
 use std::time::Duration;
 
 use espflash::connection::{Connection, ResetAfterOperation, ResetBeforeOperation};
 use espflash::flasher::Flasher;
 use espflash::image_format::Segment;
-use espflash::target::{Chip, ProgressCallbacks};
+use espflash::target::ProgressCallbacks;
+use procon_boards::DeviceFacts;
 
+use crate::detect::facts_from_info;
 use crate::error::{classify_connect, classify_open, classify_write, FlashError};
 use crate::images::FirmwareImages;
-use crate::layout::{MIN_FLASH_SIZE, NVS};
 use crate::plan::FlashPlan;
 use crate::progress::{FlashProgress, ProgressMapper, Stage, MIN_UPDATE_INTERVAL};
 
 /// The ROM loader always starts at this speed.
 const CONNECT_BAUD: u32 = 115_200;
-/// Speed after the stub is running (`upload_speed` of `firmware/platformio.ini`).
+/// Speed after the stub is running (`flash.baud` of the boards, `upload_speed` of
+/// `firmware/platformio.ini`).
 pub const FLASH_BAUD: u32 = 460_800;
 /// Serial timeout while connecting.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -49,6 +54,11 @@ impl FlashJob {
     /// Firmware version of the images, when known.
     pub fn version(&self) -> Option<&str> {
         self.plan.version.as_deref()
+    }
+
+    /// Id of the board the images are for.
+    pub fn board_id(&self) -> &str {
+        self.plan.board_id()
     }
 }
 
@@ -113,32 +123,52 @@ impl EspFlasher {
         job.plan.validate()?;
         progress(FlashProgress::stage(Stage::Connecting));
 
-        let usb = usb_port_info(&port.name)?;
-        let serial = serialport::new(&port.name, CONNECT_BAUD)
-            .timeout(CONNECT_TIMEOUT)
-            .open_native()
-            .map_err(|e| classify_open(&port.name, &e))?;
-        let connection = Connection::new(
-            serial,
-            usb,
-            ResetAfterOperation::HardReset,
-            ResetBeforeOperation::DefaultReset,
-            CONNECT_BAUD,
-        );
-        // use_stub, verify, skip unchanged segments, only an original ESP32.
-        let flasher = Flasher::connect(
-            connection,
-            true,
-            true,
-            true,
-            Some(Chip::Esp32),
-            Some(self.baud),
-        )
-        .map_err(classify_connect)?;
+        let connection = open_connection(port)?;
+        // use_stub, verify, skip unchanged segments. The chip is not forced: whichever chip
+        // answers is checked against the board of the job by `run_plan`, before any write.
+        let flasher = Flasher::connect(connection, true, true, true, None, Some(self.baud))
+            .map_err(classify_connect)?;
 
         let mut target = EspTarget(flasher);
         run_plan(&mut target, &job.plan, progress, MIN_UPDATE_INTERVAL)
     }
+
+    /// Read what is on the other end of a USB serial port: chip, revision, flash size, features,
+    /// MAC. Nothing is written. The board is reset at the end (it restarts into its firmware),
+    /// so the Switch link drops for a few seconds when the bridge firmware was running.
+    ///
+    /// The caller must have released the port first. Blocks for a few seconds: run it on the
+    /// `flash-worker` thread. [`crate::classify`] says what the facts mean.
+    pub fn detect(&self, port: &FlashPort) -> Result<DeviceFacts, FlashError> {
+        let connection = open_connection(port)?;
+        // No stub, no baud change, no verify: the shortest way to the ROM loader's answers.
+        let mut flasher = Flasher::connect(connection, false, false, false, None, None)
+            .map_err(classify_connect)?;
+        let info = flasher.device_info();
+        let chip = flasher.chip();
+        // Hand the board back to its firmware whatever the read said.
+        let mut connection = flasher.into_connection();
+        if let Err(err) = connection.reset_after(false, chip) {
+            tracing::warn!("reset after detection failed: {err}");
+        }
+        let info = info.map_err(|e| FlashError::Detect(e.to_string()))?;
+        Ok(facts_from_info(&info))
+    }
+}
+
+fn open_connection(port: &FlashPort) -> Result<Connection, FlashError> {
+    let usb = usb_port_info(&port.name)?;
+    let serial = serialport::new(&port.name, CONNECT_BAUD)
+        .timeout(CONNECT_TIMEOUT)
+        .open_native()
+        .map_err(|e| classify_open(&port.name, &e))?;
+    Ok(Connection::new(
+        serial,
+        usb,
+        ResetAfterOperation::HardReset,
+        ResetBeforeOperation::DefaultReset,
+        CONNECT_BAUD,
+    ))
 }
 
 fn usb_port_info(name: &str) -> Result<serialport::UsbPortInfo, FlashError> {
@@ -160,12 +190,8 @@ fn usb_port_info(name: &str) -> Result<serialport::UsbPortInfo, FlashError> {
 
 /// What the job needs from a connected board.
 pub(crate) trait Target {
-    /// Name of the detected chip, as the ROM reported it.
-    fn chip_name(&self) -> String;
-    /// True for the original ESP32 (the only chip with Bluetooth Classic).
-    fn is_esp32(&self) -> bool;
-    /// Flash size when the board reports one.
-    fn flash_size(&mut self) -> Option<u32>;
+    /// What the chip reports about itself (espflash `device_info()`), in `procon-boards` terms.
+    fn device_info(&mut self) -> Result<DeviceFacts, FlashError>;
     /// Erase a flash range.
     fn erase_region(&mut self, offset: u32, size: u32) -> Result<(), FlashError>;
     /// Write images and reboot into them.
@@ -179,22 +205,12 @@ pub(crate) trait Target {
 struct EspTarget(Flasher);
 
 impl Target for EspTarget {
-    fn chip_name(&self) -> String {
-        self.0.chip().to_string()
-    }
-
-    fn is_esp32(&self) -> bool {
-        self.0.chip() == Chip::Esp32
-    }
-
-    fn flash_size(&mut self) -> Option<u32> {
-        match self.0.flash_detect() {
-            Ok(size) => size.map(|s| s.size()),
-            Err(err) => {
-                tracing::warn!("flash size detection failed: {err}");
-                None
-            }
-        }
+    fn device_info(&mut self) -> Result<DeviceFacts, FlashError> {
+        let info = self
+            .0
+            .device_info()
+            .map_err(|e| FlashError::Detect(e.to_string()))?;
+        Ok(facts_from_info(&info))
     }
 
     fn erase_region(&mut self, offset: u32, size: u32) -> Result<(), FlashError> {
@@ -215,6 +231,9 @@ impl Target for EspTarget {
 }
 
 /// The job proper, on a connected board.
+///
+/// Step order (`docs/V2-DESIGN.md` 5.7): read the chip, check it against the board of the plan,
+/// refuse before any write, erase `nvs` only when asked, write, verify, reset.
 pub(crate) fn run_plan(
     target: &mut dyn Target,
     plan: &FlashPlan,
@@ -223,19 +242,15 @@ pub(crate) fn run_plan(
 ) -> Result<(), FlashError> {
     plan.validate()?;
 
-    if !target.is_esp32() {
-        return Err(FlashError::WrongChip {
-            found: target.chip_name(),
-        });
-    }
-    match target.flash_size() {
-        Some(bytes) if bytes < MIN_FLASH_SIZE => return Err(FlashError::FlashTooSmall { bytes }),
-        Some(_) => {}
-        None => tracing::warn!("flash size unknown, assuming the 4 MB the firmware targets"),
-    }
+    let facts = target.device_info()?;
+    tracing::info!("connected: {}", facts.summary());
+    plan.layout
+        .board()
+        .check_device(&facts)
+        .map_err(FlashError::Device)?;
 
     for region in plan.erase_regions() {
-        debug_assert_eq!(region, NVS);
+        debug_assert_eq!(region, plan.layout.nvs());
         emit(FlashProgress::with_message(
             Stage::Erasing,
             "Erasing pairing and settings",
@@ -272,6 +287,7 @@ mod tests {
     use super::*;
     use crate::error::BOOT_HINT;
     use crate::images::tests::good_images;
+    use crate::layout::Region;
 
     #[derive(Debug, PartialEq, Eq)]
     enum Call {
@@ -280,36 +296,54 @@ mod tests {
     }
 
     struct Fake {
-        chip: &'static str,
-        esp32: bool,
-        flash: Option<u32>,
+        facts: DeviceFacts,
+        fail_info: bool,
         fail_write: Option<fn() -> FlashError>,
+        /// Erases and writes, in order. Reading the chip is not a change and is counted apart.
         calls: Vec<Call>,
+        info_reads: u32,
         skip_all: bool,
+    }
+
+    fn facts(chip: &str, features: &[&str], flash: Option<u32>) -> DeviceFacts {
+        DeviceFacts {
+            chip: chip.into(),
+            revision: Some((3, 1)),
+            flash_size: flash,
+            features: features.iter().map(|s| (*s).into()).collect(),
+            mac: Some("7c:bb:8a:13:d7:20".into()),
+            crystal_mhz: Some(40),
+        }
     }
 
     impl Fake {
         fn board() -> Fake {
+            Fake::with(facts(
+                "esp32",
+                &["WiFi", "BT", "Dual Core", "240MHz"],
+                Some(4 * 1024 * 1024),
+            ))
+        }
+
+        fn with(facts: DeviceFacts) -> Fake {
             Fake {
-                chip: "esp32",
-                esp32: true,
-                flash: Some(4 * 1024 * 1024),
+                facts,
+                fail_info: false,
                 fail_write: None,
                 calls: Vec::new(),
+                info_reads: 0,
                 skip_all: false,
             }
         }
     }
 
     impl Target for Fake {
-        fn chip_name(&self) -> String {
-            self.chip.into()
-        }
-        fn is_esp32(&self) -> bool {
-            self.esp32
-        }
-        fn flash_size(&mut self) -> Option<u32> {
-            self.flash
+        fn device_info(&mut self) -> Result<DeviceFacts, FlashError> {
+            self.info_reads += 1;
+            if self.fail_info {
+                return Err(FlashError::Detect("no answer".into()));
+            }
+            Ok(self.facts.clone())
         }
         fn erase_region(&mut self, offset: u32, size: u32) -> Result<(), FlashError> {
             self.calls.push(Call::Erase(offset, size));
@@ -359,6 +393,7 @@ mod tests {
         let (result, events) = run(&mut t, false);
         result.unwrap();
         assert_eq!(t.calls, vec![Call::Write(vec![0x1000, 0x8000, 0x10000])]);
+        assert_eq!(t.info_reads, 1);
         assert!(events.iter().all(|e| e.stage != Stage::Erasing));
         let last = events.last().unwrap();
         assert_eq!(last.stage, Stage::Done);
@@ -401,39 +436,78 @@ mod tests {
         let plan = FlashPlan::build(&good_images(), false).unwrap();
         for (addr, w) in addrs.iter().zip(&plan.writes) {
             assert_eq!(*addr, w.offset);
-            assert!(!w.erase_region().overlaps(NVS));
+            assert!(!w.erase_region().overlaps(Region::new(0x9000, 0x6000)));
+        }
+    }
+
+    /// The acceptance rule: a chip the board cannot run is refused with the sentence of the
+    /// design, and the fake target saw no erase and no write.
+    #[test]
+    fn chips_that_cannot_run_the_bridge_are_refused_before_anything_is_written() {
+        let refusals = [
+            (
+                facts("esp32s3", &["WiFi", "BLE", "Dual Core"], Some(8 << 20)),
+                "ESP32-S3 has Bluetooth LE only, not Bluetooth Classic, which a Switch Pro Controller needs. \
+                 Use a classic ESP32 board (ESP32-WROOM-32).",
+            ),
+            (
+                facts("esp32c3", &["WiFi", "BLE", "Single Core"], Some(4 << 20)),
+                "ESP32-C3 has Bluetooth LE only, not Bluetooth Classic, which a Switch Pro Controller needs. \
+                 Use a classic ESP32 board (ESP32-WROOM-32).",
+            ),
+            (
+                facts("esp32s2", &["WiFi", "Single Core"], Some(4 << 20)),
+                "ESP32-S2 has no Bluetooth. A Switch Pro Controller needs Bluetooth Classic: \
+                 use a classic ESP32 board (ESP32-WROOM-32).",
+            ),
+            (
+                facts("esp32", &["WiFi", "BT", "Single Core"], Some(4 << 20)),
+                "This is a single-core ESP32 (ESP32-SOLO). The firmware runs its tasks on the second core and does not support it yet.",
+            ),
+            (
+                facts("esp32", &["WiFi", "Dual Core"], Some(4 << 20)),
+                "This ESP32 has Bluetooth disabled in its eFuses.",
+            ),
+        ];
+        for (chip_facts, sentence) in refusals {
+            for erase in [false, true] {
+                let mut t = Fake::with(chip_facts.clone());
+                let (result, events) = run(&mut t, erase);
+                let err = result.unwrap_err();
+                assert_eq!(err.kind(), "device-refused", "{}", chip_facts.chip);
+                assert_eq!(err.to_string(), sentence);
+                assert!(t.calls.is_empty(), "{} was written to", chip_facts.chip);
+                assert_eq!(t.info_reads, 1);
+                assert!(events.is_empty());
+            }
         }
     }
 
     #[test]
-    fn other_chips_are_refused_before_anything_is_written() {
-        let mut t = Fake::board();
-        t.esp32 = false;
-        t.chip = "esp32s3";
-        let (result, events) = run(&mut t, true);
+    fn small_flash_is_refused_and_unknown_flash_is_allowed() {
+        let bt = ["WiFi", "BT", "Dual Core"];
+        let mut t = Fake::with(facts("esp32", &bt, Some(2 * 1024 * 1024)));
+        let (result, _) = run(&mut t, false);
         let err = result.unwrap_err();
-        assert_eq!(err.kind(), "wrong-chip");
-        assert!(err.to_string().contains("esp32s3"));
-        assert!(err.to_string().contains("only the original ESP32"));
+        assert_eq!(err.kind(), "device-refused");
+        assert!(err.to_string().contains("needs at least 4MB"), "{err}");
         assert!(t.calls.is_empty());
-        assert!(events.is_empty());
+
+        let mut t = Fake::with(facts("esp32", &bt, Some(16 * 1024 * 1024)));
+        assert!(run(&mut t, false).0.is_ok());
+
+        let mut t = Fake::with(facts("esp32", &bt, None));
+        assert!(run(&mut t, false).0.is_ok());
     }
 
     #[test]
-    fn small_flash_is_refused_and_unknown_flash_is_allowed() {
+    fn an_unreadable_chip_stops_the_job_before_any_write() {
         let mut t = Fake::board();
-        t.flash = Some(2 * 1024 * 1024);
-        let (result, _) = run(&mut t, false);
-        assert_eq!(result.unwrap_err().kind(), "flash-too-small");
+        t.fail_info = true;
+        let (result, events) = run(&mut t, true);
+        assert_eq!(result.unwrap_err().kind(), "detect");
         assert!(t.calls.is_empty());
-
-        let mut t = Fake::board();
-        t.flash = Some(16 * 1024 * 1024);
-        assert!(run(&mut t, false).0.is_ok());
-
-        let mut t = Fake::board();
-        t.flash = None;
-        assert!(run(&mut t, false).0.is_ok());
+        assert!(events.is_empty());
     }
 
     #[test]
@@ -472,16 +546,14 @@ mod tests {
         let err = run_plan(&mut t, &plan, &mut emit, Duration::ZERO).unwrap_err();
         assert_eq!(err.kind(), "plan");
         assert!(t.calls.is_empty());
+        assert_eq!(
+            t.info_reads, 0,
+            "the plan is checked before the chip is read"
+        );
     }
 
     #[test]
     fn espflash_errors_are_classified() {
-        let err = classify_connect(espflash::Error::ChipMismatch(
-            "esp32".into(),
-            "esp32c3".into(),
-        ));
-        assert_eq!(err.kind(), "wrong-chip");
-
         let err = classify_connect(espflash::Error::Connection(Box::new(
             std::io::Error::other("no sync"),
         )));
@@ -515,6 +587,11 @@ mod tests {
     fn a_missing_port_is_not_a_usb_port() {
         let err = usb_port_info("COM-does-not-exist").unwrap_err();
         assert_eq!(err.kind(), "not-usb-port");
+        // detection stops at the same place, before any port is opened
+        let err = EspFlasher::new()
+            .detect(&FlashPort::new("COM-does-not-exist"))
+            .unwrap_err();
+        assert_eq!(err.kind(), "not-usb-port");
     }
 
     #[test]
@@ -522,5 +599,6 @@ mod tests {
         let job = FlashJob::new(&good_images(), true).unwrap();
         assert!(job.erase_nvs());
         assert_eq!(job.version(), Some("0.2.0"));
+        assert_eq!(job.board_id(), "esp32-devkit");
     }
 }

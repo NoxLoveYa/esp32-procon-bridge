@@ -1,5 +1,5 @@
 //! Pad discovery, opening and setup (`hid.rs`): ports the pad-setup, bus-type and Omega tests of
-//! `pc/tests/test_bridge.py`, plus `#[ignore]`d measurements against the real pad.
+//! the Python bridge's tests, plus `#[ignore]`d measurements against the real pad.
 //!
 //! The real-pad tests only read: they open the pad through hidapi, ask for the calibration feature report
 //! (a read) and never write an output or feature report. Run them with the receiver plugged in:

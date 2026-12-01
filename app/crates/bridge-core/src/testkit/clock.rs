@@ -1,4 +1,4 @@
-//! Virtual time for tests: the semantics of `Clock` in `pc/tests/test_bridge.py`.
+//! Virtual time for tests: the semantics of `Clock` in the Python bridge's tests.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

@@ -294,12 +294,17 @@ const expect: Record<string, { phase: string; headline: RegExp; action: string |
   "no-esp": { phase: "searching", headline: /^No ESP32 found/, action: null },
   "port-busy": { phase: "searching", headline: /^COM5 is used by another program$/, action: "retry" },
   "no-firmware": { phase: "link-open", headline: /^The board answers but runs no bridge firmware$/, action: "flash" },
+  "c-firmware": { phase: "streaming", headline: /^Streaming/, action: "stop" },
+  "legacy-firmware": { phase: "streaming", headline: /^Streaming/, action: "stop" },
+  detected: { phase: "link-open", headline: /^The board answers but runs no bridge firmware$/, action: "flash" },
+  "unsupported-chip": { phase: "link-open", headline: /^This board's chip cannot run the bridge$/, action: null },
   outdated: { phase: "streaming", headline: /^The ESP32 firmware is older than this app$/, action: "flash" },
   "no-controller": { phase: "ready", headline: /^No controller: connect the SCUF receiver in PS5 mode/, action: null },
   flashing: { phase: "flashing", headline: /^Flashing firmware: do not unplug the board$/, action: null },
   error: { phase: "error", headline: /^The controller thread stopped/, action: "retry" },
 };
 assert.deepEqual(SCENARIOS.map(([n]) => n).sort(), Object.keys(expect).sort(), "every scenario is checked");
+// (the board and INFO flows of the scenarios are tested above)
 for (const [name] of SCENARIOS) {
   mock = await boot(name);
   const b = state().bridge!;
@@ -324,6 +329,167 @@ assert.match(state().bridge!.controller_hint ?? "", /PC mode/, "no controller: t
 mock = await boot("no-esp");
 mock.advance(2000);
 assert.ok(useLatency.getState().seconds.every((s) => s.rtt_ms === null && s.esp === null), "no link: no rtt and no ESP32 stats, the pad is still measured");
+
+// --- the board and the firmware's INFO (protocol revision 2) -------------------------------------------------------------------------
+const S3_SENTENCE = "ESP32-S3 has Bluetooth LE only, not Bluetooth Classic, which a Switch Pro Controller needs. Use a classic ESP32 board (ESP32-WROOM-32).";
+{
+  // the Rust firmware reports its board, version, implementation and BD address at once
+  mock = await boot("streaming");
+  let b = state().bridge!;
+  assert.deepEqual([b.esp!.info!.implementation, b.esp!.info!.version, b.esp!.info!.board_id, b.esp!.protocol], ["rust", "0.4.0", "esp32-devkit", 2]);
+  assert.equal(b.esp!.info!.bd_addr, "7C:BB:8A:13:D7:21");
+  assert.equal(b.esp!.info!.build_tag, "8950b84");
+  assert.equal(b.esp!.firmware, "0.4.0", "the version comes from INFO");
+  assert.deepEqual([b.board!.id, b.board!.source, b.board!.known], ["esp32-devkit", "firmware", true]);
+  assert.equal(b.detect.status, "idle");
+  assert.deepEqual(state().firmware!.boards.map((x) => x.id), ["esp32-devkit"], "firmware_info lists the boards of the registry");
+  assert.equal(state().firmware!.bundled!.impl, "rust");
+  assert.deepEqual(state().firmware!.bundled!.boards.map((x) => x.id), ["esp32-devkit"]);
+  mock.dispose();
+
+  // the C firmware 0.3.0 answers INFO too
+  mock = await boot("c-firmware");
+  b = state().bridge!;
+  assert.deepEqual([b.esp!.info!.implementation, b.esp!.info!.version, b.esp!.info!.build_tag, b.esp!.protocol], ["c", "0.3.0", null, 2]);
+  mock.dispose();
+
+  // a legacy firmware (0.2.x) never answers: protocol 1, the board is assumed, the version is unknown
+  mock = await boot("legacy-firmware");
+  b = state().bridge!;
+  assert.deepEqual([b.esp!.info, b.esp!.protocol, b.esp!.firmware], [null, 1, null]);
+  assert.deepEqual([b.board!.id, b.board!.source], ["esp32-devkit", "assumed"]);
+  mock.dispose();
+
+  // ... and the app finds that out after three requests, not at once
+  mock = await boot("stopped");
+  mock.world.fw = "legacy";
+  await state().start();
+  await run(mock, 1200);
+  b = state().bridge!;
+  assert.equal(b.phase, "ready");
+  assert.deepEqual([b.esp!.protocol, b.esp!.info], [null, null], "still asking");
+  assert.equal(b.board!.source, "assumed", "the USB chip already suggests the one board");
+  await run(mock, 1600);
+  assert.equal(state().bridge!.esp!.protocol, 1, "no answer in 1.5 s: protocol 1");
+  assert.ok(useLog.getState().lines.every((l) => !l.text.includes("unknown 0x03")), "the legacy firmware's reply to COMMAND 0x03 is never shown");
+  mock.dispose();
+
+  // after a flash the new firmware's version shows without a boot line
+  mock = await boot("legacy-firmware");
+  assert.equal(state().bridge!.esp!.firmware, null);
+  const flashedNew = state().flashBundled(false);
+  await tick();
+  mock.advance(20_000);
+  await flashedNew;
+  await run(mock, 1200);
+  assert.deepEqual([state().bridge!.esp!.info!.implementation, state().bridge!.esp!.firmware], ["rust", "0.4.0"], "INFO gives the version: no reboot needed");
+  assert.ok(useLog.getState().lines.every((l) => !/procon-bridge .* boot/.test(l.text)), "no boot line was needed");
+  mock.dispose();
+
+  // a firmware that names a board this app has no files for: shown as it is, flashing needs a choice
+  mock = await boot("streaming");
+  mock.setWorld({ infoBoard: "future-board" });
+  await run(mock, 100);
+  b = state().bridge!;
+  assert.deepEqual([b.board!.id, b.board!.name, b.board!.known, b.board!.source], ["future-board", "future-board", false, "firmware"]);
+  await state().flashBundled(false);
+  assert.match(state().notice ?? "", /does not know/, "no flash with an image for another board");
+  state().dismissNotice();
+  mock.dispose();
+
+  // the override beats the firmware and is saved; an unknown board is refused with a sentence
+  mock = await boot("streaming");
+  await state().selectBoard("esp32-devkit");
+  assert.equal(state().settings!.devices.board, "esp32-devkit");
+  assert.deepEqual([state().bridge!.board!.id, state().bridge!.board!.source], ["esp32-devkit", "override"]);
+  await state().selectBoard("no-such-board");
+  assert.match(state().notice ?? "", /unknown board 'no-such-board'/);
+  assert.equal(state().settings!.devices.board, "esp32-devkit", "a refused id changes nothing");
+  state().dismissNotice();
+  // a page's stale copy cannot undo it
+  const staleBoard = JSON.parse(JSON.stringify(state().settings!)) as import("./api").Settings;
+  staleBoard.devices.board = null;
+  const kept = await api.setSettings(staleBoard);
+  assert.equal(kept.devices.board, "esp32-devkit", "only select_board sets the override");
+  await state().selectBoard(null);
+  assert.equal(state().settings!.devices.board, null);
+  assert.equal(state().bridge!.board!.source, "firmware", "automatic again");
+  mock.dispose();
+
+  // Detect board: the port is released, the chip is read, the board restarts, the bridge reopens the port
+  mock = await boot("detected");
+  b = state().bridge!;
+  assert.deepEqual([b.detect.status, b.board!.source, b.board!.id], ["found", "detected", "esp32-devkit"]);
+  assert.equal(b.detect.facts!.summary, "ESP32 v3.1, 4MB, 2 cores");
+  assert.deepEqual(b.detect.candidates.map((c) => c.id), ["esp32-devkit"]);
+  mock.dispose();
+  mock = await boot("no-firmware");
+  assert.equal(state().bridge!.board!.source, "assumed", "a board with no firmware: only the USB chip suggests one");
+  await state().detectBoard();
+  await tick();
+  assert.equal(state().bridge!.phase, "detecting");
+  assert.equal(state().bridge!.esp, null, "the port is released while the chip is read");
+  assert.equal(state().bridge!.detect.status, "running");
+  assert.equal(describe(state().bridge!).headline, "Reading the chip of the board: the ESP32 restarts");
+  await run(mock, 3000);
+  b = state().bridge!;
+  assert.deepEqual([b.detect.status, b.board!.source], ["found", "detected"], "measured, no longer a guess");
+  assert.notEqual(b.phase, "detecting");
+  assert.ok(useLog.getState().lines.some((l) => l.text.includes("detect board: ESP32 v3.1, 4MB, 2 cores on COM5")));
+  // a flash of a board whose chip was read goes on without reading it again
+  mock.dispose();
+
+  // an unsupported chip: the sentence of the design, no board, no flash
+  mock = await boot("no-firmware");
+  mock.world.chip = "esp32s3";
+  await state().detectBoard();
+  await run(mock, 3000);
+  b = state().bridge!;
+  assert.equal(b.detect.status, "unsupported");
+  assert.equal(b.detect.message, S3_SENTENCE);
+  assert.equal(b.detect.facts!.chip, "esp32s3");
+  assert.equal(b.board, null, "the chip was read: no board and no guess from the USB chip");
+  assert.deepEqual(b.detect.candidates, []);
+  state().dismissNotice();
+  await state().flashBundled(false);
+  assert.equal(state().notice, S3_SENTENCE, "a flash is refused with the chip's own sentence");
+  assert.equal(state().flash?.stage, "error");
+  state().dismissNotice();
+  mock.dispose();
+  mock = await boot("unsupported-chip");
+  assert.equal(state().bridge!.detect.message, S3_SENTENCE);
+  assert.equal(state().bridge!.board, null);
+  mock.dispose();
+
+  // a flash of a guessed board reads the chip first; a chip that cannot run the bridge is refused before any write
+  mock = await boot("legacy-firmware");
+  const stagesBefore: string[] = [];
+  const offDetectFlash = await api.onFlashProgress((p) => stagesBefore.push(p.stage));
+  const guessed = state().flashBundled(false);
+  await tick();
+  mock.advance(20_000);
+  await guessed;
+  assert.equal(state().bridge!.detect.status, "found", "the guess was confirmed by reading the chip");
+  assert.ok(stagesBefore.includes("writing"));
+  offDetectFlash();
+  mock.dispose();
+
+  // Detect board is refused while a flash runs, and Start/Stop wait for it
+  mock = await boot("flashing");
+  await state().detectBoard();
+  assert.match(state().notice ?? "", /flash is running/);
+  state().dismissNotice();
+  mock.dispose();
+  mock = await boot("streaming");
+  await state().detectBoard();
+  await tick();
+  await state().stop();
+  await tick();
+  assert.equal(state().bridge!.running, true, "Stop waits for the chip reading");
+  await run(mock, 3000);
+  assert.equal(state().bridge!.detect.status, "found");
+  mock.dispose();
+}
 
 // --- start, stop and the walk through the states -----------------------------------------------------------------------------------
 mock = await boot("stopped");

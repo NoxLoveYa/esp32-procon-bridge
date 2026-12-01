@@ -1,10 +1,12 @@
 import type { BridgeState } from "../api";
 import { useStore } from "../store";
+import { bdAddrText, boardSourceText, chipText, firmwareText } from "../ui/flash";
 import { vidpid } from "../ui/format";
 import { Icon } from "./Icon";
 import { Select } from "./Select";
 
 function linkText(b: BridgeState): { text: string; tone: "ok" | "warn" | "" } {
+  if (b.phase === "detecting") return { text: "Reading the chip", tone: "warn" };
   if (!b.running) return { text: "Stopped", tone: "" };
   if (b.phase === "flashing") return { text: "Flashing", tone: "warn" };
   const p = b.link_problem;
@@ -16,7 +18,7 @@ function linkText(b: BridgeState): { text: string; tone: "ok" | "warn" | "" } {
   return { text: "Ready", tone: "ok" };
 }
 
-/** The ESP32: its COM port, chip, firmware version and the state of the serial link. */
+/** The ESP32: its COM port, chip, firmware (version and implementation), board, BD address and the state of the serial link. */
 export function EspCard() {
   const bridge = useStore((s) => s.bridge);
   const chosen = useStore((s) => s.settings?.devices.port ?? null);
@@ -26,6 +28,9 @@ export function EspCard() {
   const ports = bridge.candidates.ports;
   const link = linkText(bridge);
   const port = esp ? ports.find((p) => p.name === esp.port) : (ports[0] ?? undefined);
+  const info = esp?.info ?? null;
+  const legacy = esp?.protocol === 1;
+  const board = bridge.board;
 
   return (
     <section className="card" aria-label="ESP32" data-ok={esp?.status != null}>
@@ -41,9 +46,31 @@ export function EspCard() {
           <dt>USB-serial</dt>
           <dd>{port ? `${port.description}${port.vid !== null && port.pid !== null ? ` (${vidpid(port.vid, port.pid)})` : ""}` : "unknown"}</dd>
           <dt>Chip</dt>
-          <dd>{esp?.chip ?? "not read yet"}</dd>
+          <dd>{esp ? chipText(esp.chip, info) : "not read yet"}</dd>
           <dt>Firmware</dt>
-          <dd>{esp?.firmware ?? (esp?.status ? "unknown until the ESP32 restarts" : "not known yet")}{esp?.firmware_outdated ? " (older than this app)" : ""}</dd>
+          <dd>
+            {esp ? firmwareText(esp.firmware, info, esp.protocol, esp.status !== null) : "not known yet"}
+            {esp?.firmware_outdated ? " (older than this app)" : ""}
+          </dd>
+          <dt>Board</dt>
+          <dd>
+            {board ? (
+              <>
+                {board.name}
+                <span className="dim"> · {boardSourceText(board, legacy)}</span>
+              </>
+            ) : bridge.detect.status === "unsupported" ? (
+              <span>unsupported chip</span>
+            ) : (
+              <span className="dim">not known yet</span>
+            )}
+          </dd>
+          {esp && (
+            <>
+              <dt>BD address</dt>
+              <dd className="mono">{bdAddrText(info)}</dd>
+            </>
+          )}
         </dl>
       ) : (
         <p className="card-empty">No USB-serial board found. Plug in the ESP32 (CP2102 or CH340).</p>

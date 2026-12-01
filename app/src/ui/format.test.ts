@@ -30,13 +30,15 @@ const bridge: BridgeState = {
   priority: null,
   controller: { name: "DualSense", vid: 0x054c, pid: 0x0ce6, layout: "dualsense", bus: "usb", calibration: "device", rumble: true },
   controller_hint: null,
-  esp: { port: "COM5", chip: "ESP32", status: { state: 4, leds: 1 }, firmware: null, firmware_outdated: false },
+  esp: { port: "COM5", chip: "ESP32", status: { state: 4, leds: 1 }, firmware: null, firmware_outdated: false, info: null, protocol: null },
   link_problem: null,
   pairing: { step: "idle", message: null },
   config: [],
   eff_gap_ms: null,
   candidates: { pads: [], ports: [] },
   error: null,
+  board: null,
+  detect: { status: "idle", message: null, facts: null, candidates: [] },
 };
 const sec: LatencySecond = {
   t: 5,

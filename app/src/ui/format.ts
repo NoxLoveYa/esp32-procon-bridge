@@ -3,7 +3,7 @@ import { describe } from "./phase";
 
 const hex4 = (n: number) => n.toString(16).toUpperCase().padStart(4, "0");
 
-/** `054C:0CE6`: the way pc/ and the docs write a USB id. */
+/** `054C:0CE6`: the way the docs write a USB id. */
 export const vidpid = (vid: number, pid: number): string => `${hex4(vid)}:${hex4(pid)}`;
 
 /** A number with fixed decimals, or `n/a` for a missing value (the Python `--latency` lines say `n/a`). */

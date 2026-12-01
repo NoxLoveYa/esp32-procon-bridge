@@ -3,7 +3,7 @@ import {
   api,
   type BridgeState,
   type ConfigKeyDef,
-  type FirmwareManifest,
+  type FirmwareInfo,
   type FlashProgress,
   type LatencySecond,
   type LiveFrame,
@@ -11,6 +11,7 @@ import {
   type Settings,
 } from "./api";
 import { pushRing } from "./ui/ring";
+import { validateTouchSetting } from "./ui/touchForm";
 
 /**
  * The page's state (docs/APP-DESIGN.md section 10.2). Rust owns the truth: `bridge` and `settings` are copies that its events
@@ -88,6 +89,7 @@ export const basicValidator: SettingsValidator = (path, value, schema) => {
   if (path === "mapping.deadzone") return typeof value === "number" && value >= 0 && value < 0.9 ? null : "The deadzone must be at least 0 and below 0.9.";
   if (path === "mapping.trigger_threshold") return isInt(value) && value >= 0 && value <= 255 ? null : "The trigger threshold must be a whole number from 0 to 255.";
   if (path === "mapping.layout") return value === "positional" || value === "label" ? null : "The layout must be positional or label.";
+  if (path === "mapping.touchpad" || path.startsWith("mapping.touchpad.")) return validateTouchSetting(path, value);
   if (path.startsWith("esp.")) {
     const def = schema.find((k) => k.name === path.slice(4));
     if (!def) return `${path.slice(4)} is not an ESP32 setting.`;
@@ -117,7 +119,7 @@ export interface State {
   /** Path of a field (`mapping.deadzone`) to what is wrong with its value. */
   fieldErrors: Record<string, string>;
   autostart: boolean;
-  firmware: { bundled: FirmwareManifest | null; device: string | null } | null;
+  firmware: FirmwareInfo | null;
   flash: FlashProgress | null;
   ui: Ui;
   /** The Switch card asks "forget the paired Switch?" before `pair` runs. */
@@ -143,6 +145,10 @@ export interface State {
   resetEsp(): Promise<void>;
   selectPort(id: string | null): Promise<void>;
   selectPad(id: string | null): Promise<void>;
+  /** The board override; `null` = the app decides. */
+  selectBoard(id: string | null): Promise<void>;
+  /** "Detect board": reads the chip with espflash (the ESP32 restarts once). The result is `bridge.detect`. */
+  detectBoard(): Promise<void>;
   flashBundled(eraseNvs: boolean): Promise<void>;
   flashFile(eraseNvs: boolean): Promise<void>;
   setAutostart(on: boolean): Promise<void>;
@@ -344,7 +350,10 @@ export const useStore = create<State>((set, get) => {
         return;
       }
       const { [path]: _gone, ...errors } = s.fieldErrors;
-      pendingEdits.push([path, value]);
+      // a drag edits one path many times: only its last value is worth keeping
+      const last = pendingEdits[pendingEdits.length - 1];
+      if (last && last[0] === path) last[1] = value;
+      else pendingEdits.push([path, value]);
       set({ settings: setPath(s.settings, path, value), draft: setPath(s.draft as object, path, value) as Partial<Settings>, fieldErrors: errors });
       if (settingsTimer !== undefined) clearTimeout(settingsTimer);
       settingsTimer = setTimeout(() => void get().commitSettings(), SETTINGS_DEBOUNCE_MS);
@@ -383,6 +392,10 @@ export const useStore = create<State>((set, get) => {
     selectPad: async (id) => {
       if (await run(() => api.selectPad(id))) set({ settings: await api.getSettings().catch(() => get().settings) });
     },
+    selectBoard: async (id) => {
+      if (await run(() => api.selectBoard(id))) set({ settings: await api.getSettings().catch(() => get().settings) });
+    },
+    detectBoard: async () => void (await run(api.detectBoard)),
 
     flashBundled: (eraseNvs) => flashWith("bundled", eraseNvs),
     flashFile: async (eraseNvs) => {
