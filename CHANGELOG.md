@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- App: the live controller shows which way the pad turns. Three blue arrows on the drawing (yaw above the touchpad, roll
+  under the grips, pitch on both grips) point the way the pad turns, and grow and glow with the rate; below 8 °/s they
+  are out, so a pad at rest shows nothing moving. The drawing also leans a few degrees (at most 12°) the way the pad is
+  held, with a **Tilt** switch in the card header to turn that off. Under the triggers a readout gives yaw, pitch and
+  roll in °/s, or "No motion data" without a controller.
+
 ### Changed
 
 - Rust firmware: the ESP32 now shows up on the Switch only while the PC app runs with a controller connected. It

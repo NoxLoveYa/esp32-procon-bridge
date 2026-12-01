@@ -35,6 +35,8 @@ export interface Ui {
   advanced: boolean;
   /** The groups of the drawer the person opened (true) or closed (false); a group not in it is as `GROUPS` says. */
   groups: Partial<Record<GroupId, boolean>>;
+  /** The controller drawing of the live view leans the way the pad is held (the turning arrows show either way). On by default. */
+  tilt: boolean;
 }
 
 export const LATENCY_RING = 120;
@@ -44,10 +46,10 @@ export const SETTINGS_DEBOUNCE_MS = 250;
 
 const STORAGE_KEY = "procon-bridge";
 
-const DEFAULT_UI: Ui = { section: "live", rawOpen: false, graphSpan: 60, drawer: false, advanced: false, groups: {} };
+const DEFAULT_UI: Ui = { section: "live", rawOpen: false, graphSpan: 60, drawer: false, advanced: false, groups: {}, tilt: true };
 
 /**
- * The UI-only preferences from `localStorage`: the section, the graph span, "Show advanced" and the groups left open. A corrupt or
+ * The UI-only preferences from `localStorage`: the section, the graph span, "Show advanced", the groups left open and the tilt. A corrupt or
  * missing entry gives the defaults, and so does a part of it that is not what it should be (a section of the old layout too).
  */
 export function loadUi(): Ui {
@@ -67,6 +69,7 @@ export function loadUi(): Ui {
       drawer: false,
       advanced: s.advanced === true,
       groups,
+      tilt: s.tilt !== false,
     };
   } catch {
     return { ...DEFAULT_UI, groups: {} };
@@ -75,7 +78,7 @@ export function loadUi(): Ui {
 
 function saveUi(ui: Ui) {
   try {
-    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify({ section: ui.section, graphSpan: ui.graphSpan, advanced: ui.advanced, groups: ui.groups }));
+    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify({ section: ui.section, graphSpan: ui.graphSpan, advanced: ui.advanced, groups: ui.groups, tilt: ui.tilt }));
   } catch {
     // a full or blocked storage only loses the preference
   }
@@ -170,6 +173,7 @@ export interface State {
   setGroupOpen(id: GroupId, open: boolean): void;
   setRawOpen(open: boolean): void;
   setGraphSpan(span: 60 | 120): void;
+  setTilt(on: boolean): void;
   resetLatency(): Promise<void>;
   copySummary(): Promise<void>;
   openLogs(): Promise<void>;
@@ -504,6 +508,7 @@ export const useStore = create<State>((set, get) => {
       void api.setRawReport(rawOpen).catch(() => {});
     },
     setGraphSpan: (graphSpan) => setUi({ graphSpan }),
+    setTilt: (tilt) => setUi({ tilt }),
 
     resetLatency: async () => {
       if (await run(api.resetLatency)) useLatency.setState({ seconds: [] });

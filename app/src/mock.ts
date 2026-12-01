@@ -21,6 +21,7 @@ import type {
   WindowControls,
 } from "./api";
 import { combineSticks, MockTouch, touchBytes } from "./mockTouch";
+import { switchImu, type Motion } from "./ui/motion";
 import { PS_BIT, type PadButton } from "./ui/pad";
 import { defaultTouchpad, validateTouchpad } from "./ui/touchForm";
 
@@ -79,6 +80,28 @@ export interface World {
   chip: "esp32" | "esp32s3";
   /** The board id the firmware's INFO reports (a test sets one the registry does not have). */
   infoBoard: string;
+  /** Pins the pad's motion (deg/s and deg, see `Motion`; a key left out is 0) instead of the gentle sway: `__mock.world.pose = { yaw: 120 }`. */
+  pose: Partial<Motion> | null;
+}
+
+/** The pad lying still: no rotation, level. */
+const STILL: Motion = { yaw: 0, pitch: 0, roll: 0, pitchAngle: 0, rollAngle: 0 };
+
+/**
+ * What the mock hand does: a gentle sway for five seconds (yaw, pitch and roll a few tens of deg/s, the pad leaning with it), then ~5 s of
+ * rest, so the arrows come and go. `pose` pins it.
+ */
+export function mockMotion(s: number, pose: Partial<Motion> | null): Motion {
+  if (pose) return { ...STILL, ...pose };
+  const phase = s % 10;
+  const e = Math.max(0, Math.min(1, phase - 1, 6 - phase)); // 0 at rest, up to 1 in a second and back
+  return {
+    yaw: e * 75 * Math.sin(s * 1.3),
+    pitch: e * 55 * Math.sin(s * 0.9 + 1),
+    roll: e * 90 * Math.sin(s * 0.7 + 2),
+    pitchAngle: e * 18 * Math.sin(s * 0.45 + 1),
+    rollAngle: e * 16 * Math.sin(s * 0.35 + 2),
+  };
 }
 
 const DUALSENSE: PadInfo = { path: "\\\\?\\hid#vid_054c&pid_0ce6&col01#mock", name: "DualSense Wireless Controller", vid: 0x054c, pid: 0x0ce6, bus: "usb" };
@@ -147,6 +170,7 @@ const baseWorld = (): World => ({
   fw: "rust",
   chip: "esp32",
   infoBoard: DEVKIT,
+  pose: null,
 });
 
 type Stage = "off" | "searching" | "link-open" | "ready";
@@ -943,8 +967,8 @@ export class MockBackend {
     if (slot < BUTTON_ORDER.length) buttons |= 1 << PS_BIT[BUTTON_ORDER[slot]];
     if (l2 >= 250) buttons |= 1 << PS_BIT.l2;
     if (r2 >= 250) buttons |= 1 << PS_BIT.r2;
-    const gyro = w.stalled ? [0, 0, 0] : [40 * Math.sin(s * 1.1), 25 * Math.sin(s * 0.7 + 1), 60 * Math.sin(s * 0.5)].map((d) => Math.round(d * (13371 / 936)));
-    const accel = [-688 + 300 * Math.sin(s * 0.5), 150 * Math.sin(s * 0.4 + 2), 4038 + 120 * Math.cos(s * 0.5)].map(Math.round);
+    const imu = switchImu(mockMotion(s, w.pose));
+    if (w.stalled) imu.gyro = [0, 0, 0]; // a stalled sensor holds the accel and reads gyro 0
     const t = this.settings.mapping.touchpad;
     const touch = this.touch.frame;
     // the touchpad adds to its target stick only in joystick mode
@@ -956,7 +980,7 @@ export class MockBackend {
         ls: toSwitch(lx, ly, add("left")),
         rs: toSwitch(rx, ry, add("right")),
       },
-      imu: { accel: accel as [number, number, number], gyro: gyro as [number, number, number] },
+      imu,
       stalled: w.stalled,
       pad_hz: 250,
       touch: touch.live,

@@ -5,12 +5,22 @@
   --pa-amber: #ffb84d;
   --pa-dim: #8b95a5;
   --pa-faint: #5f6a7a;
+  --pa-motion: #6fc3ff;
   --pa-ease: 80ms ease;
   position: relative;
   width: 100%;
   aspect-ratio: 400 / 280;
   user-select: none;
   contain: layout style;
+  /* the lean of `.pa-tilt` is a few degrees: a mild perspective keeps it a lean and not a fold */
+  perspective: 1100px;
+}
+/* the drawing as one plane: PadDiagram leans it the way the pad is held (a few degrees about X and Y) */
+.pa-tilt {
+  position: absolute;
+  inset: 0;
+  transition: transform 90ms linear;
+  will-change: transform;
 }
 .padart svg {
   position: absolute;
@@ -85,6 +95,16 @@
 .pa-arrow line { stroke: #c9c1ff; stroke-width: 2; stroke-linecap: round; }
 .pa-arrow polygon { fill: #c9c1ff; stroke: #c9c1ff; stroke-width: 1; stroke-linejoin: round; }
 
+/* the pad turning: dotted tracks show where the arrows run (only while the pad reports motion); an arrow is out inside the dead band
+   and fades in with the rate, its glow with it. Blue, so it never reads as a pressed (teal) control */
+.pa-motion { opacity: 0; transition: opacity 0.3s ease; }
+.pa-motion[data-on="1"] { opacity: 1; }
+.pa-track { fill: none; stroke: rgba(111, 195, 255, 0.16); stroke-width: 1.4; stroke-dasharray: 1.5 5; stroke-linecap: round; }
+.pa-turn { opacity: 0; transition: opacity 80ms linear; filter: drop-shadow(0 0 4px rgba(111, 195, 255, 0.85)); }
+.pa-turn-line { fill: none; stroke: var(--pa-motion); stroke-width: 3.2; stroke-linecap: round; }
+.pa-turn-head { fill: var(--pa-motion); stroke: var(--pa-motion); stroke-width: 1.6; stroke-linejoin: round; }
+.pa-turn-label { fill: var(--pa-motion); font-size: 7.5px; font-weight: 600; letter-spacing: 0.1em; }
+
 @media (prefers-reduced-motion: reduce) {
-  .pa-lit, .pa-label, .pa-glyph, .pa-home-dot, .pa-cap, .pa-finger, .pa-arrow { transition: none; }
+  .pa-lit, .pa-label, .pa-glyph, .pa-home-dot, .pa-cap, .pa-finger, .pa-arrow, .pa-tilt, .pa-turn, .pa-motion { transition: none; }
 }

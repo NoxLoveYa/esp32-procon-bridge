@@ -2,12 +2,14 @@ import { useEffect, useRef } from "react";
 import { useLatency, useLive, useStore } from "../store";
 import { num } from "../ui/format";
 import { latencyParts, touchHeading, touchReadout } from "../ui/live";
+import { AXES, DEAD_DPS, motionOf, rateText } from "../ui/motion";
 import { CURVE_NAMES } from "../ui/settingsCatalog";
 import { Icon } from "./Icon";
 import { PadDiagram } from "./PadDiagram";
 import { Sparkline } from "./Sparkline";
 import { StatusBand } from "./StatusBand";
 import { StickPlot } from "./StickPlot";
+import { Switch } from "./Switch";
 import { TouchpadPlot } from "./TouchpadPlot";
 import { TriggerBar } from "./TriggerBar";
 import { OVERLAY_QUERY, useMedia } from "./useMedia";
@@ -47,6 +49,55 @@ function MotionLine() {
   );
 }
 
+const MOTION_TITLE =
+  "How fast the controller turns, in degrees per second, as this PC sends it to the ESP32 board (the pad's real rate: the board's gyro speed fix comes after). " +
+  `Yaw ← → is turning left or right, pitch ↑ ↓ tilting forward or back, roll → ← tilting right or left, the same way as the arrows on the drawing. No arrow and no direction below ${DEAD_DPS}°/s.`;
+
+/** Yaw, pitch and roll in °/s, written to the DOM at the live rate without React renders (the arrows are painted by `PadDiagram`). */
+function MotionReadout() {
+  const row = useRef<HTMLDivElement>(null);
+  const calibration = useStore((s) => s.bridge?.controller?.calibration ?? null);
+  useEffect(() => {
+    const el = row.current;
+    if (!el) return;
+    const cells = AXES.map((axis) => ({
+      axis,
+      cell: el.querySelector<HTMLElement>(`[data-axis="${axis}"]`)!,
+      glyph: el.querySelector<HTMLElement>(`[data-g="${axis}"]`)!,
+      value: el.querySelector<HTMLElement>(`[data-v="${axis}"]`)!,
+    }));
+    let last = "";
+    const write = () => {
+      const m = motionOf(useLive.getState().live?.imu);
+      const texts = m ? AXES.map((a) => rateText(a, m[a])) : null;
+      const key = texts ? texts.map((t) => t.glyph + t.value).join("|") : "";
+      if (key === last) return;
+      last = key;
+      el.dataset.empty = texts ? "0" : "1";
+      texts?.forEach((t, i) => {
+        cells[i].glyph.textContent = t.glyph;
+        cells[i].value.textContent = t.value;
+        cells[i].cell.dataset.on = t.glyph ? "1" : "0";
+      });
+    };
+    write();
+    return useLive.subscribe(write);
+  }, []);
+  return (
+    <div ref={row} className="motion-row" data-empty="1" title={calibration ? `${MOTION_TITLE} The sensor is ${calibration === "device" ? "calibrated by the controller" : "read with standard values"}.` : MOTION_TITLE}>
+      <span className="motion-none">No motion data</span>
+      {AXES.map((axis) => (
+        <span key={axis} className="motion-cell" data-axis={axis} data-on="0">
+          <small>{axis}</small>
+          <i data-g={axis} />
+          <b data-v={axis}>0</b>
+        </span>
+      ))}
+      <small className="motion-unit">°/s</small>
+    </div>
+  );
+}
+
 /** The finger's speed and the push it makes, written to the DOM at the live rate without React renders. */
 function TouchReadout() {
   const text = useRef<HTMLElement>(null);
@@ -67,6 +118,8 @@ const SHORT = "(max-height: 640px)";
 /** The controller, large: the pad drawing, then both sticks, both triggers with the press point, and (in a narrow space) the touchpad. */
 function LiveCard({ touch }: { touch: boolean }) {
   const short = useMedia(SHORT);
+  const tilt = useStore((s) => s.ui.tilt);
+  const setTilt = useStore((s) => s.setTilt);
   const stick = short ? 72 : 92;
   return (
     <section className="card live-card" aria-label="Live controller">
@@ -76,6 +129,10 @@ function LiveCard({ touch }: { touch: boolean }) {
         <PadRate />
         <span className="spacer" />
         <Legend />
+        <label className="tilt-toggle dim" title="Lean the controller drawing the way you hold the pad. The turning arrows show either way.">
+          Tilt
+          <Switch on={tilt} label="Lean the drawing with the controller" onChange={setTilt} />
+        </label>
       </header>
       <div className="pad-stage">
         <PadDiagram />
@@ -88,6 +145,7 @@ function LiveCard({ touch }: { touch: boolean }) {
             <TriggerBar side="l2" />
             <TriggerBar side="r2" />
           </div>
+          <MotionReadout />
           <MotionLine />
         </div>
         {touch && (

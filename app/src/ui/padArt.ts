@@ -1,5 +1,6 @@
 import type { BridgeState, LiveFrame, TouchPoint } from "../api";
 import { hatDirections, isDown, psStick, type Direction, type PadButton } from "./pad";
+import { motionOf, type Motion } from "./motion";
 import { PAD_H, PAD_H_DS4, PAD_W } from "./touchCurve";
 
 /**
@@ -211,6 +212,8 @@ export interface PadFrameState {
   fingers: [TouchPoint | null, TouchPoint | null];
   /** What the touchpad adds to the target stick, null unless the touchpad mode is joystick. */
   joy: [number, number] | null;
+  /** The pad's turning and attitude (`ui/motion.ts`), null without a controller or a motion sensor. */
+  motion: Motion | null;
 }
 
 const BUTTONS: PadButton[] = ["square", "cross", "circle", "triangle", "l1", "r1", "l2", "r2", "create", "options", "l3", "r3", "ps", "touchpad"];
@@ -253,6 +256,7 @@ export function padFrameState(live: LiveFrame | null, threshold: number): PadFra
     rs: psStick(ps?.rx ?? 128, ps?.ry ?? 128),
     fingers: [touch?.[0]?.[0] ? touch[0] : null, touch?.[1]?.[0] ? touch[1] : null],
     joy: live?.touch?.out ?? null,
+    motion: motionOf(live?.imu),
   };
 }
 

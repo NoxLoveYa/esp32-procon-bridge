@@ -25,10 +25,14 @@ import {
   type PadFamily,
   type PadFrameState,
 } from "../ui/padArt";
+import { ARCS, AXES, LABELS, arcArrow, arcTrack, arrowDir, arrowLevel, leanOf, smooth, type Axis } from "../ui/motion";
 import "./PadDiagram.css";
 
 /** The longest the touchpad arrow gets (full deflection), in drawing units. */
 const ARROW_MAX = 24;
+/** How fast the turning arrows follow the rate and the drawing follows the attitude, ms: a pad at rest jitters, a swing is fast. */
+const RATE_TAU = 70;
+const LEAN_TAU = 160;
 const VB = `0 0 ${VIEW.w} ${VIEW.h}`;
 
 type Pt = readonly [number, number];
@@ -257,6 +261,22 @@ const Over = memo(function Over({
           <rect x={t.x} y={t.y} width={t.w} height={t.h} rx={t.r} />
         </clipPath>
       </defs>
+      <g className="pa-motion" data-k="motion">
+        {AXES.map((axis) => (
+          <g key={axis}>
+            {ARCS[axis].map((s, i) => (
+              <path key={i} className="pa-track" d={arcTrack(s)} />
+            ))}
+            <g data-k={`m:${axis}`} className="pa-turn">
+              <path data-k={`m:${axis}:line`} className="pa-turn-line" />
+              <path data-k={`m:${axis}:head`} className="pa-turn-head" />
+              <Text x={LABELS[axis][0]} y={LABELS[axis][1]} className="pa-turn-label">
+                {LABELS[axis][2]}
+              </Text>
+            </g>
+          </g>
+        ))}
+      </g>
       <g className="pa-main">
         {trigger("l2", geo.zl, 106)}
         {trigger("r2", geo.zr, VIEW.w - 106)}
@@ -321,10 +341,17 @@ const Over = memo(function Over({
 
 // --- painting a frame ------------------------------------------------------------------------------------------------------------
 
-type Painter = (state: PadFrameState) => void;
+/** `now` is the time of the frame in ms (the animation frame's): the smoothing of the motion needs the time between two frames. */
+type Painter = (state: PadFrameState, now: number) => void;
 
-/** Finds the live elements once and returns a function that writes a frame into them, touching only what changed since the last one. */
-function painter(root: HTMLElement, geo: Geo, ds4: boolean): Painter {
+/** `-0.0` and `0.0` are the same lean. */
+const tenth = (v: number): number => Math.round(v * 10) / 10 || 0;
+
+/**
+ * Finds the live elements once and returns a function that writes a frame into them, touching only what changed since the last one.
+ * `tilt` lets the drawing lean with the attitude of the pad; the turning arrows are drawn either way.
+ */
+function painter(root: HTMLElement, geo: Geo, ds4: boolean, tilt: boolean): Painter {
   const els = new Map<string, SVGElement>();
   for (const el of root.querySelectorAll<SVGElement>("[data-k]")) els.set(el.dataset.k!, el);
   const last = new Map<string, string>();
@@ -345,7 +372,43 @@ function painter(root: HTMLElement, geo: Geo, ds4: boolean): Painter {
   const level = (b: "l2" | "r2", v: number) =>
     put(`f:${b}`, v.toFixed(3), (el) => ((el as SVGElement).style.transform = `translateY(${((1 - v) * trigH).toFixed(2)}px)`));
 
-  return (st) => {
+  // the motion follows the sample with a lag (the pad's gyro is noisy, the arrows should not flicker)
+  const rate: Record<Axis, number> = { yaw: 0, pitch: 0, roll: 0 };
+  let leanX = 0;
+  let leanY = 0;
+  let at = -1;
+  const motion = (m: PadFrameState["motion"], now: number) => {
+    flag("motion", m !== null);
+    if (m) {
+      const dt = at < 0 ? Infinity : Math.min(100, now - at);
+      at = now;
+      for (const axis of AXES) rate[axis] = smooth(rate[axis], m[axis], dt, RATE_TAU);
+      leanX = smooth(leanX, tilt ? leanOf(m.pitchAngle) : 0, dt, LEAN_TAU);
+      leanY = smooth(leanY, tilt ? leanOf(m.rollAngle) : 0, dt, LEAN_TAU);
+    } else {
+      at = -1;
+      rate.yaw = rate.pitch = rate.roll = leanX = leanY = 0;
+    }
+    for (const axis of AXES) {
+      const level = Math.round(arrowLevel(rate[axis]) * 20) / 20;
+      put(`m:${axis}`, level.toFixed(2), (el, v) => ((el as SVGElement).style.opacity = v));
+      if (level === 0) continue;
+      let line = "";
+      let head = "";
+      for (const spec of ARCS[axis]) {
+        const a = arcArrow(spec, arrowDir(rate[axis], spec.fwd) as 1 | -1, level);
+        line += a.line;
+        head += a.head;
+      }
+      put(`m:${axis}:line`, line, (el, v) => el.setAttribute("d", v));
+      put(`m:${axis}:head`, head, (el, v) => el.setAttribute("d", v));
+    }
+    // the front down (+ pitch) leans the top of the drawing away (rotateX +), the right side down (+ roll) leans its right side away (rotateY +)
+    const [lx, ly] = [tenth(leanX), tenth(leanY)];
+    put("tilt", `${lx} ${ly}`, (el) => ((el as unknown as HTMLElement).style.transform = lx === 0 && ly === 0 ? "" : `rotateX(${lx}deg) rotateY(${ly}deg)`));
+  };
+
+  return (st, now) => {
     for (const b of Object.keys(st.down) as PadButton[]) flag(`b:${b}`, st.down[b]);
     for (const d of Object.keys(st.dpad) as Direction[]) flag(`d:${d}`, st.dpad[d]);
     level("l2", st.l2);
@@ -368,6 +431,7 @@ function painter(root: HTMLElement, geo: Geo, ds4: boolean): Painter {
       });
       put("arrow:head", arrow.head, (el, v) => el.setAttribute("points", v));
     }
+    motion(st.motion, now);
   };
 }
 
@@ -375,7 +439,9 @@ function painter(root: HTMLElement, geo: Geo, ds4: boolean): Painter {
  * The pad as a drawing: a smooth silhouette of the connected controller family (DualSense, Edge, SCUF Omega, DualShock 4), with the
  * name the Switch gives each button on it (it follows the layout setting). Held buttons glow, the d-pad lights from the hat value,
  * the caps follow the sticks and ring when clicked, ZL and ZR fill with the analogue value up to an amber press point, and the
- * touchpad shows the fingers and, in joystick mode, an arrow for what it adds to the stick.
+ * touchpad shows the fingers and, in joystick mode, an arrow for what it adds to the stick. Three curved arrows show the pad turning
+ * (yaw above the touchpad, roll under the grips, pitch on both grips: strength and length follow the rate, none inside the dead
+ * band of `ui/motion.ts`), and the whole drawing leans a few degrees the way the pad is held (the `tilt` preference).
  *
  * It scales to the width of its container (`viewBox` 400 x 280, aspect ratio 400:280) and renders in React only when the
  * controller, the layout or the press point change: the live data never goes through React. `useLive` moves the DOM once per
@@ -386,6 +452,7 @@ export function PadDiagram() {
   const info = useStore((s) => s.bridge?.controller ?? null);
   const layout = useStore((s) => s.settings?.mapping.layout ?? "positional");
   const threshold = useStore((s) => s.settings?.mapping.trigger_threshold ?? 30);
+  const tilt = useStore((s) => s.ui.tilt);
   const active = useLive((s) => s.live !== null);
 
   const family = padFamily(info);
@@ -396,11 +463,11 @@ export function PadDiagram() {
   useEffect(() => {
     const el = root.current;
     if (!el) return;
-    const paint = painter(el, geo, isDs4(family));
+    const paint = painter(el, geo, isDs4(family), tilt);
     let frame = 0;
-    const run = () => {
+    const run = (now: number = performance.now()) => {
       frame = 0;
-      paint(useLive.getState().live ? padFrameState(useLive.getState().live, threshold) : blankState());
+      paint(useLive.getState().live ? padFrameState(useLive.getState().live, threshold) : blankState(), now);
     };
     run();
     // the pad may report at 250 Hz: the DOM is written at most once per display frame, from the newest frame
@@ -411,14 +478,16 @@ export function PadDiagram() {
       off();
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [geo, family, shape, layout, threshold]);
+  }, [geo, family, shape, layout, threshold, tilt]);
 
   const caption = active ? null : info ? "Waiting for the pad" : "No controller";
 
   return (
-    <div ref={root} className="padart" data-idle={!active} data-family={family} role="img" aria-label={`Controller${info ? `: ${info.name}` : ""}, live buttons and sticks`}>
-      <Under family={family} geo={geo} shape={shape} />
-      <Over geo={geo} shape={shape} layout={layout} threshold={threshold} caption={caption} />
+    <div ref={root} className="padart" data-idle={!active} data-family={family} role="img" aria-label={`Controller${info ? `: ${info.name}` : ""}, live buttons, sticks and motion`}>
+      <div className="pa-tilt" data-k="tilt">
+        <Under family={family} geo={geo} shape={shape} />
+        <Over geo={geo} shape={shape} layout={layout} threshold={threshold} caption={caption} />
+      </div>
     </div>
   );
 }

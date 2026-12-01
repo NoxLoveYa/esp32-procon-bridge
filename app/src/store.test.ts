@@ -281,10 +281,16 @@ assert.ok(useLive.getState().live!.sw.buttons.length === 3, "Switch buttons are 
 // --- the UI preferences ---------------------------------------------------------------------------------------------------------
 state().setSection("latency");
 state().setGraphSpan(120);
-assert.deepEqual(JSON.parse(mem.get("procon-bridge")!), { section: "latency", graphSpan: 120, advanced: false, groups: {} }, "section, graph span, Show advanced and the groups are saved");
+assert.deepEqual(JSON.parse(mem.get("procon-bridge")!), { section: "latency", graphSpan: 120, advanced: false, groups: {}, tilt: true }, "section, graph span, Show advanced, the groups and the tilt are saved");
 assert.deepEqual([loadUi().section, loadUi().graphSpan, loadUi().rawOpen], ["latency", 120, false], "and loaded");
 mem.set("procon-bridge", "not json");
-assert.deepEqual(loadUi(), { section: "live", rawOpen: false, graphSpan: 60, drawer: false, advanced: false, groups: {} }, "corrupt data gives the defaults");
+assert.deepEqual(loadUi(), { section: "live", rawOpen: false, graphSpan: 60, drawer: false, advanced: false, groups: {}, tilt: true }, "corrupt data gives the defaults");
+state().setTilt(false);
+assert.equal(JSON.parse(mem.get("procon-bridge")!).tilt, false, "the tilt switch is saved");
+assert.equal(loadUi().tilt, false, "and loaded");
+state().setTilt(true);
+mem.set("procon-bridge", JSON.stringify({ tilt: "off" }));
+assert.equal(loadUi().tilt, true, "anything but false leaves the tilt on");
 mem.set("procon-bridge", JSON.stringify({ section: "nope", graphSpan: 5, advanced: "yes", groups: { controls: "open", app: true, nope: true } }));
 assert.deepEqual([loadUi().section, loadUi().graphSpan, loadUi().advanced, loadUi().groups], ["live", 60, false, { app: true }], "unknown values give the defaults; a group flag must be a boolean");
 mem.set("procon-bridge", JSON.stringify({ section: "overview" }));
