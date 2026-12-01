@@ -2,7 +2,7 @@
 //!
 //! - bundled: bytes embedded in the exe plus their `manifest.json` (one entry per board);
 //! - a folder: a staged bundle (`manifest.json` and one folder per board), a build folder
-//!   (`firmware/.pio/build/esp32dev`, a CI artifact) with the three `.bin` files, with or without
+//!   (`firmware/out/esp32-devkit`, a CI artifact) with the three `.bin` files, with or without
 //!   a manifest;
 //! - one merged image written at 0x0 (`esptool merge_bin`).
 //!

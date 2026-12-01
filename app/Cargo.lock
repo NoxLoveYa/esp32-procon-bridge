@@ -3169,11 +3169,9 @@ dependencies = [
 name = "procon-fw-core"
 version = "0.3.0"
 dependencies = [
- "cc",
  "critical-section",
  "procon-fw-core",
  "procon-protocol",
- "proptest",
  "serde_json",
  "sha2",
 ]

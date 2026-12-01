@@ -2,7 +2,7 @@
 //!
 //! Each scenario runs a `Bridge<FakePlatform>` under the `Sim` scheduler (virtual clock, the firmware's
 //! tasks, a Switch that pairs, handshakes, sleeps, refuses). The expectations are the behaviour of
-//! `firmware/src/bt_hid.c` as the README and the code describe it: event and action sequences with their
+//! the C firmware's `bt_hid.c` as the README and the code describe it: event and action sequences with their
 //! timings. Where the C quantises (a hold of 45 ms is `now_ms() + 45`, so 44..45 ms; the manager polls
 //! every 200 ms) the bounds say so.
 

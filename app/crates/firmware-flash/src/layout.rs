@@ -217,12 +217,11 @@ mod tests {
         assert_eq!(layout.app_name(), "factory");
     }
 
-    /// While the C firmware exists its `partitions.csv` is the source of truth for the board
-    /// (the `boards` rule 10 keeps both files equal). After the C firmware is deleted this reads
-    /// `boards/esp32-devkit/partitions.csv`.
+    /// `boards/esp32-devkit/partitions.csv` is the source of truth for the board's table; the
+    /// constants of the layout must agree with it.
     #[test]
     fn layout_matches_firmware_partitions_csv() {
-        let csv = include_str!("../../../../firmware/partitions.csv");
+        let csv = include_str!("../../../../boards/esp32-devkit/partitions.csv");
         let mut found = std::collections::HashMap::new();
         for line in csv.lines() {
             let line = line.trim();

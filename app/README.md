@@ -26,7 +26,7 @@ publisher" on the installer). Click **More info**, then **Run anyway**. The app 
 is part of Windows 11 and of current Windows 10.
 
 The ESP32 firmware of the same release is inside the exe: a board without it shows a banner, and the **Firmware**
-section flashes it (or flashes a PlatformIO build folder). The close button hides the window to the tray and the
+section flashes it (or flashes a folder of firmware images you built). The close button hides the window to the tray and the
 bridge keeps running; quit from the tray icon.
 
 | What | Where |
@@ -133,16 +133,16 @@ Firmware images are optional for development. Without them the build still works
 from file". To embed the firmware, build or download it and stage it first:
 
 ```powershell
-# from a local PlatformIO build (cd ..\firmware; pio run -e esp32dev) ...
-cargo run -p firmware-flash --example stage -- --pio ..\firmware\.pio\build\esp32dev
-# ... or from the CI artifacts (firmware-<board>-c folders, each with a build.json), unpacked into one folder
+# from a local build: firmware\scripts\images.sh (see ..\firmware\README.md) writes firmware\out\<board>\ ...
+cargo run -p firmware-flash --example stage -- --from ..\firmware\out
+# ... or from the CI artifacts (firmware-<board> folders, each with a build.json), unpacked into one folder
 cargo run -p firmware-flash --example stage -- --from C:\path\to\artifacts
 ```
 
 `src-tauri/build.rs` embeds the images that `src-tauri/firmware/manifest.json` (schema 2) lists: `manifest.json` and
 one folder of `bootloader.bin`, `partitions.bin`, `firmware.bin` per board. The `stage` example reads the version
-from `firmware/src/main.c` (`--pio`) or `build.json` (`--from`), checks every image against the board's layout in
-`boards/<id>/`, and fails when it does not fit. `stage --to src-tauri/firmware --check` verifies a staged bundle.
+from each `build.json` (`--impl rust` is the default; debug-log builds are skipped), checks every image against the
+board's layout in `boards/<id>/`, and fails when it does not fit. `stage --to src-tauri/firmware --check` verifies a staged bundle.
 How the bundle is built and released: [docs/RELEASE.md](../docs/RELEASE.md#staging-the-firmware-bundle).
 
 ```powershell

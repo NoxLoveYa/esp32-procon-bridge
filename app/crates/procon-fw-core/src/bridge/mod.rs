@@ -1,4 +1,4 @@
-//! The firmware's state machine: the decisions of `firmware/src/bt_hid.c` as a platform-independent
+//! The firmware's state machine: the decisions of the C firmware's `bt_hid.c` as a platform-independent
 //! core (docs/V2-DESIGN.md D5, D8, 5.8). Port first, improve later: every rule, time and LOG text is
 //! the C one, so the Rust firmware behaves as the C firmware did on a real Switch 2. `README.md` in
 //! this directory maps every inventory id (F17..F81) to the function and the test that cover it.

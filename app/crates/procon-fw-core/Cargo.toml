@@ -5,7 +5,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-build = "build.rs"
 
 [features]
 default = []
@@ -14,36 +13,20 @@ default = []
 debug-cmds = []
 # Fakes for the host simulation of the whole core (WP12).
 testkit = []
-# Differential tests against the C modules of `firmware/src` (compiled with `cc`; needs a C compiler)
-# and the `freeze-c` example that writes the C-output fixtures. Gone with the C firmware (WP14); the
-# frozen fixtures and `tests/c_frozen.rs` stay.
-c-parity = ["dep:cc"]
 
 [dependencies]
 # A path dependency, not `workspace = true`: a workspace dependency cannot switch default features
 # off, and this crate must not pull in `std`.
 procon-protocol = { path = "../procon-protocol", default-features = false }
 # Portable critical sections for the state the firmware's tasks share (`bridge`, docs/V2-DESIGN.md
-# 3.6). The firmware gets its implementation from `firmware-rs/src/platform/espidf/critical.rs` (an IDF spinlock); host
+# 3.6). The firmware gets its implementation from `firmware/src/platform/espidf/critical.rs` (an IDF spinlock); host
 # tests use the `std` one (dev-dependency below).
 critical-section = "1.2"
-
-[build-dependencies]
-cc = { version = "1.12", optional = true }
 
 [dev-dependencies]
 # The tests (tests/sim.rs) need the simulation: a dev-dependency on the crate itself switches the
 # feature on for `cargo test` without a flag. `--features testkit` still works.
 procon-fw-core = { path = ".", features = ["testkit"] }
 critical-section = { version = "1.2", features = ["std"] }
-proptest = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
-
-[[test]]
-name = "c_parity"
-required-features = ["c-parity"]
-
-[[example]]
-name = "freeze-c"
-required-features = ["c-parity"]

@@ -1,5 +1,5 @@
 //! Pro Controller report logic: builds the 0x30 / 0x21 input reports and answers the Switch's
-//! output report 0x01 subcommands. Port of `firmware/src/pro_report.c` (docs/V2-DESIGN.md F21-F29).
+//! output report 0x01 subcommands. Port of the C firmware's `pro_report.c` (docs/V2-DESIGN.md F21-F29).
 //!
 //! Reports are handled WITHOUT their report-ID byte. Bluedroid strips it on receive and adds it on
 //! send (the `report_id` argument), so every buffer here starts at the byte after the ID:
@@ -522,7 +522,7 @@ fn ack_generic(r: &mut [u8; REPORT_LEN], sub: u8) {
 #[cfg(test)]
 #[allow(clippy::indexing_slicing)]
 mod tests {
-    //! The 40 cases of `firmware/test/test_pro_report/test_pro_report.c`, same names without the
+    //! The 40 cases of the C firmware's `test_pro_report.c`, same names without the
     //! `test_` prefix, same inputs, same asserted values. The six `test_spi_*` cases that read the
     //! image directly are `spi_image::tests`; the ones that go through subcommand 0x10 are here.
 

@@ -2,47 +2,31 @@
 //! accounted for in `UNITY_MAP.md`, either by the Rust test that ports it or by a stated reason why
 //! it has none.
 //!
-//! The C names come from the `RUN_TEST(name)` lines of `firmware/test/**/*.c`. WP14 deletes those files
-//! and switches this test to the frozen list `tests/unity_tests.txt`.
+//! The C names come from the frozen list `tests/unity_tests.txt`: the `RUN_TEST(name)` lines of the C
+//! firmware's `firmware/test/**/*.c`, copied there when the C firmware was removed (WP14).
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The repository root: `app/crates/procon-fw-core` is three levels down.
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
-}
-
-fn c_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
-        let path = entry.expect("a directory entry").path();
-        if path.is_dir() {
-            c_files(&path, out);
-        } else if path.extension().is_some_and(|x| x == "c") {
-            out.push(path);
-        }
-    }
-}
-
-/// Suite file name -> the names of its `RUN_TEST(name)` lines, in order.
+/// Suite file name -> the names of its cases, in order. A line of the list is `<suite file> <name>`;
+/// `#` lines are comments.
 fn unity_cases() -> BTreeMap<String, Vec<String>> {
-    let mut files = Vec::new();
-    c_files(&root().join("firmware").join("test"), &mut files);
-    let mut suites = BTreeMap::new();
-    for file in files {
-        let text = fs::read_to_string(&file).expect("a C test file");
-        let mut names = Vec::new();
-        for line in text.lines() {
-            let line = line.trim();
-            // the `#define RUN_TEST(...)` of Unity itself is not a case
-            if let Some(rest) = line.strip_prefix("RUN_TEST(") {
-                let name = rest.split(')').next().unwrap_or_default().trim();
-                names.push(name.to_owned());
-            }
+    let text =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/unity_tests.txt"))
+            .expect("tests/unity_tests.txt");
+    let mut suites: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
         }
-        let suite = file.file_name().unwrap().to_string_lossy().into_owned();
-        suites.insert(suite, names);
+        let (suite, name) = line
+            .split_once(' ')
+            .unwrap_or_else(|| panic!("unity_tests.txt: `{line}` is not `<suite file> <name>`"));
+        suites
+            .entry(suite.to_owned())
+            .or_default()
+            .push(name.trim().to_owned());
     }
     suites
 }
@@ -134,7 +118,7 @@ fn is_test_fn(source: &str, name: &str) -> bool {
 fn unity_map_complete() {
     let cases = unity_cases();
     let rows = map_rows();
-    assert!(!cases.is_empty(), "no Unity suite under firmware/test");
+    assert!(!cases.is_empty(), "tests/unity_tests.txt has no case");
 
     let mut problems = Vec::new();
     let (mut total, mut ported, mut excluded) = (0, 0, 0);
@@ -193,7 +177,7 @@ fn unity_map_complete() {
     );
     assert!(
         problems.is_empty(),
-        "UNITY_MAP.md is out of step with firmware/test:\n  {}",
+        "UNITY_MAP.md is out of step with tests/unity_tests.txt:\n  {}",
         problems.join("\n  ")
     );
 }

@@ -1,7 +1,7 @@
 # Hardware parity: C baseline (WP15) and Rust results (WP16)
 
 Part of [esp32-procon-bridge](../README.md). The checklist is [`V2-DESIGN.md`](V2-DESIGN.md) section 3.12.4 (H01 to
-H24); what to watch per item is [`../firmware-rs/HW-PARITY-INPUTS.md`](../firmware-rs/HW-PARITY-INPUTS.md). This
+H24); what to watch per item is [`../firmware/HW-PARITY-INPUTS.md`](../firmware/HW-PARITY-INPUTS.md). This
 file holds the **C firmware 0.3.0 baseline** (measured on real hardware, WP15) and an empty **Rust column** that WP16
 fills. WP16 compares the Rust firmware against the numbers below, never against the design's round figures.
 
@@ -538,7 +538,7 @@ another process was probably wrong. H19 therefore used `fw250.py`.
 First Rust run (esp-idf-hal's `critical-section`, a recursive FreeRTOS mutex): H06 wait avg 0.285 ms against 0.132 on C
 (gate 0.145), gap 8 gave 99.9/s, gap 4 163.9/s. A probe in the send task (removed again) showed the wake itself costs 27 us
 and the stack call 65 us, but the pass **before** the stack call took 165 us (C: 70 us for the whole wait). The pass takes the
-one global lock about a dozen times. Fix: `firmware-rs/src/platform/espidf/critical.rs`, a `critical_section::Impl` on one IDF
+one global lock about a dozen times. Fix: `firmware/src/platform/espidf/critical.rs`, a `critical_section::Impl` on one IDF
 spinlock (`xPortEnterCriticalTimeout` / `vPortExitCritical`, interrupts masked, the C firmware's `portENTER_CRITICAL`), and
 `esp-idf-hal` without its `critical-section` feature. Every closure given to `Shared::with` in `procon-fw-core` was read: they
 copy at most 48 bytes and call no stack, NVS or UART function, so a masked section is safe. Result: pre-call 62 us, H06 wait
@@ -598,9 +598,9 @@ C debug build has the same hook and the same stack and has no report to compare.
 ### 11.7 Files WP16 changed
 
 `app/crates/procon-fw-core/src/bridge/events.rs`, `.../mgr.rs` (hci `0x0C1A` answers not logged), `.../tests/sim.rs` (assertion);
-`firmware-rs/src/platform/espidf/critical.rs` (new), `.../mod.rs`, `firmware-rs/Cargo.toml` and `Cargo.lock` (own
-critical section, `critical-section` direct dependency, esp-idf-hal without the feature); `firmware-rs/components/procon_bt_shim/debug_hook.c`,
-`bt_shim.c` (`sdkconfig.h`); docs: `firmware-rs/README.md`, `firmware-rs/HW-PARITY-INPUTS.md`, `THIRD_PARTY.md`,
+`firmware/src/platform/espidf/critical.rs` (new), `.../mod.rs`, `firmware/Cargo.toml` and `Cargo.lock` (own
+critical section, `critical-section` direct dependency, esp-idf-hal without the feature); `firmware/components/procon_bt_shim/debug_hook.c`,
+`bt_shim.c` (`sdkconfig.h`); docs: `firmware/README.md`, `firmware/HW-PARITY-INPUTS.md`, `THIRD_PARTY.md`,
 `app/crates/procon-fw-core/Cargo.toml` (comment), this file. `cargo test --workspace` (in `app/`) and the firmware-rs
 `clippy -D warnings` and `fmt --check` (release and debug-log) are green. `docs/V2-DESIGN.md` (K6, section 3.6) was
 updated afterwards to describe the IDF spinlock critical section (`critical.rs`).

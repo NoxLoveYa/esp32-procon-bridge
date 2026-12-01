@@ -14,7 +14,7 @@ updates:
       # Pinned on purpose (design section 3): espflash's library API moves between minor versions.
       - dependency-name: espflash
   - package-ecosystem: cargo
-    directory: /firmware-rs
+    directory: /firmware
     schedule:
       interval: weekly
     open-pull-requests-limit: 5

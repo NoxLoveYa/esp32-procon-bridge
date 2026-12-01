@@ -2,35 +2,31 @@
 //! Replaces `app/scripts/stage-firmware.ps1`; the logic is `firmware_flash::stage`.
 //!
 //! ```text
-//! stage --from <artifacts> [--to src-tauri/firmware] [--impl c|rust]
-//! stage --pio ..\firmware\.pio\build\esp32dev [--board esp32-devkit] [--to src-tauri/firmware]
+//! stage --from <artifacts> [--to src-tauri/firmware] [--impl rust|c]
 //! stage --to src-tauri/firmware --check
 //! ```
 //!
-//! `--from` takes the folder of CI artifacts (`firmware-<id>[-c]/` folders, each with the three
-//! `.bin` files and a `build.json`) or one such folder. It writes `<to>/<board>/*.bin` and
-//! `<to>/manifest.json` (schema 2) and verifies the result. `--impl` picks C or Rust firmware
-//! when the artifacts hold both; debug-log builds are never bundled.
-//!
-//! `--pio` is the local shortcut: a PlatformIO build folder, with the version read from
-//! `firmware/src/main.c` and the git sha from `git`. `--check` verifies an existing bundle and
-//! writes nothing: it prints `bundle ok: N board(s)` and exits 0, or says what is wrong and
-//! exits 1.
+//! `--from` takes the folder of CI artifacts (`firmware-<id>/` folders, each with the three
+//! `.bin` files and a `build.json`; `firmware/scripts/images.sh` writes the same layout to
+//! `firmware/out/<board>`) or one such folder. It writes `<to>/<board>/*.bin` and
+//! `<to>/manifest.json` (schema 2) and verifies the result. `--impl` picks the implementation to
+//! bundle: `rust` unless told otherwise (`c` only stages an old C build). Debug-log builds are
+//! never bundled. `--check` verifies an existing bundle and writes nothing: it prints
+//! `bundle ok: N board(s)` and exits 0, or says what is wrong and exits 1.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
-use firmware_flash::stage::{self, Build, BuildInfo};
-use firmware_flash::{FirmwareImpl, Manifest, DEFAULT_BOARD};
+use firmware_flash::stage;
+use firmware_flash::{FirmwareImpl, Manifest};
 
-const USAGE: &str = "usage: stage --from <artifacts> [--to <dir>] [--impl c|rust]\n       stage --pio <build folder> [--board <id>] [--to <dir>]\n       stage --to <dir> --check";
+const USAGE: &str =
+    "usage: stage --from <artifacts> [--to <dir>] [--impl rust|c]\n       stage --to <dir> --check";
 
 struct Args {
     from: Option<PathBuf>,
-    pio: Option<PathBuf>,
     to: PathBuf,
-    board: String,
-    only: Option<FirmwareImpl>,
+    only: FirmwareImpl,
     check: bool,
 }
 
@@ -42,10 +38,8 @@ fn default_to() -> PathBuf {
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         from: None,
-        pio: None,
         to: default_to(),
-        board: DEFAULT_BOARD.to_string(),
-        only: None,
+        only: FirmwareImpl::Rust,
         check: false,
     };
     let mut it = std::env::args().skip(1);
@@ -53,89 +47,22 @@ fn parse_args() -> Result<Args, String> {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
             "--from" => args.from = Some(PathBuf::from(value("--from")?)),
-            "--pio" => args.pio = Some(PathBuf::from(value("--pio")?)),
             "--to" => args.to = PathBuf::from(value("--to")?),
-            "--board" => args.board = value("--board")?,
             "--impl" => {
                 let text = value("--impl")?;
-                args.only = Some(
-                    FirmwareImpl::parse(&text)
-                        .ok_or(format!("--impl is c or rust, not {text:?}"))?,
-                );
+                args.only = FirmwareImpl::parse(&text)
+                    .ok_or(format!("--impl is rust or c, not {text:?}"))?;
             }
             "--check" => args.check = true,
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown argument {other}")),
         }
     }
-    match (args.check, args.from.is_some(), args.pio.is_some()) {
-        (true, false, false) | (false, true, false) | (false, false, true) => Ok(args),
-        (true, _, _) => Err("--check reads --to only: leave --from and --pio out".into()),
-        (false, false, false) => Err("give --from, --pio or --check".into()),
-        (false, true, true) => Err("give --from or --pio, not both".into()),
+    match (args.check, args.from.is_some()) {
+        (true, false) | (false, true) => Ok(args),
+        (true, true) => Err("--check reads --to only: leave --from out".into()),
+        (false, false) => Err("give --from or --check".into()),
     }
-}
-
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
-}
-
-/// `#define FW_VERSION "0.3.0"` of the C firmware.
-fn c_firmware_version() -> Result<String, String> {
-    let path = repo_root().join("firmware/src/main.c");
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    text.lines()
-        .filter_map(|l| l.trim().strip_prefix("#define FW_VERSION"))
-        .find_map(|rest| rest.trim().strip_prefix('"')?.split('"').next())
-        .map(str::to_owned)
-        .ok_or_else(|| format!("FW_VERSION not found in {}", path.display()))
-}
-
-/// Short git sha of HEAD, `-dirty` when the firmware folder has changes. `unknown` without git.
-fn git_short_sha() -> String {
-    let git = |args: &[&str]| {
-        Command::new("git")
-            .arg("-C")
-            .arg(repo_root())
-            .args(args)
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-    };
-    let Some(sha) = git(&["rev-parse", "--short", "HEAD"]).filter(|s| !s.is_empty()) else {
-        return "unknown".to_owned();
-    };
-    let dirty = git(&["status", "--porcelain", "--", "firmware"]).is_some_and(|s| !s.is_empty());
-    if dirty {
-        format!("{sha}-dirty")
-    } else {
-        sha
-    }
-}
-
-/// The C firmware speaks protocol revision 2 from 0.3.0 on (INFO).
-fn protocol_of(version: &str) -> Option<u32> {
-    let mut parts = version.split('.').map(|p| p.parse::<u32>().ok());
-    let (major, minor) = (parts.next()??, parts.next()??);
-    Some(if (major, minor) >= (0, 3) { 2 } else { 1 })
-}
-
-fn build_from_pio(args: &Args, dir: &Path) -> Result<Build, String> {
-    let version = c_firmware_version()?;
-    Ok(Build {
-        info: BuildInfo {
-            board: args.board.clone(),
-            protocol: protocol_of(&version),
-            version,
-            git: git_short_sha(),
-            implementation: FirmwareImpl::C,
-            debug: false,
-            sizes: Default::default(),
-        },
-        dir: dir.to_path_buf(),
-    })
 }
 
 fn describe(manifest: &Manifest) {
@@ -169,12 +96,11 @@ fn run(args: &Args) -> Result<(), String> {
         describe(&manifest);
         return Ok(());
     }
-    let builds = match (&args.from, &args.pio) {
-        (Some(from), _) => stage::discover_builds(from).map_err(|e| e.to_string())?,
-        (None, Some(pio)) => vec![build_from_pio(args, pio)?],
-        (None, None) => return Err("nothing to stage".into()),
+    let Some(from) = &args.from else {
+        return Err("nothing to stage".into());
     };
-    let report = stage::stage(&builds, &args.to, args.only).map_err(|e| e.to_string())?;
+    let builds = stage::discover_builds(from).map_err(|e| e.to_string())?;
+    let report = stage::stage(&builds, &args.to, Some(args.only)).map_err(|e| e.to_string())?;
     let m = &report.manifest;
     println!(
         "Staged firmware {} ({}, {}) into {}",

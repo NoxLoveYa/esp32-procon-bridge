@@ -14,14 +14,6 @@ dist/
 venv/
 env/
 
-# PlatformIO / ESP-IDF build output and generated config
-.pio/
-firmware/sdkconfig.*
-!firmware/sdkconfig.defaults
-!firmware/sdkconfig.debug
-firmware/managed_components/
-firmware/dependencies.lock
-
 # IDEs and editors
 .vscode/
 .idea/

@@ -13,53 +13,310 @@ PC  --UART0 921600 8N1, INPUT/COMMAND frames-->  ESP32  --Bluetooth Classic HID-
 PC  <--RUMBLE / STATUS / LOG frames-------------  ESP32  <--output reports 0x01/0x10--  Switch
 ```
 
-> **Status: experimental. Built and unit tested on the host. On a real Switch 2 (Change Grip/Order
-> screen) it is found, pairs, completes the handshake, reaches STATUS 4 (streaming) with player light 1,
-> reconnects to the bonded console after a reset or a drop, and holds the link at 125 reports a second
-> with none refused for 5 minutes at a time; nothing else is verified there (input accuracy and gyro in
-> a game, long play, sleep and wake).** Hardware test results are welcome (see
-> [`../docs/LATENCY.md`](../docs/LATENCY.md) and [`../CONTRIBUTING.md`](../CONTRIBUTING.md)). Read
-> "Known limitations" before trusting any behaviour on a real console.
+The firmware is written in Rust on ESP-IDF v5.5.3 (`std`, esp-idf-sys, esp-idf-hal, esp-idf-svc) and runs the
+bridge state machine of [procon-fw-core](../app/crates/procon-fw-core) on Espressif's C Bluedroid stack. It replaced
+the C firmware (0.3.0 and before) in 0.4.0 with the same behaviour, cores, priorities, timings and NVS keys. The
+design is [docs/V2-DESIGN.md](../docs/V2-DESIGN.md) part A.
+
+> **Status: experimental.** The behaviour described below was measured on a real Switch 2 (Change Grip/Order
+> screen): the ESP32 is found, pairs, completes the handshake, reaches STATUS 4 (streaming) with player light 1,
+> reconnects to the bonded console after a reset or a drop, and holds the link at 125 reports a second with none
+> refused for 5 minutes at a time. Nothing else is verified there (input accuracy and gyro in a game, long play,
+> sleep and wake). That list was first measured on the C firmware; the Rust firmware is held to it by the hardware
+> parity checklist (V2-DESIGN 3.12.4, results in `docs/PARITY.md`),
+> [HW-PARITY-INPUTS.md](HW-PARITY-INPUTS.md) says what to watch for. Hardware test results are welcome (see
+> [`../docs/LATENCY.md`](../docs/LATENCY.md) and [`../CONTRIBUTING.md`](../CONTRIBUTING.md)). Read "Known limitations"
+> before trusting any behaviour on a real console.
 
 ## Hardware
 
 Any classic ESP32-WROOM-32 dev board with a USB-UART chip on UART0 (CP2102 or CH340), such as the
 Elegoo ESP32 starter kit board. S2/S3/C3/C6 do **not** work: only the original ESP32 has
-Bluetooth Classic.
+Bluetooth Classic. Boards are data files in [`../boards`](../boards) ([docs/BOARDS.md](../docs/BOARDS.md)).
+
+## Layout
+
+```
+Cargo.toml  Cargo.lock  rust-toolchain.toml  build.rs
+.cargo/config.toml         target, linker, IDF version, env
+.cargo/debug-log.toml      the debug-log build (own sdkconfig layer and target dir)
+sdkconfig.defaults         the C firmware's settings, plus the Rust additions (see its header)
+sdkconfig.debug            the debug layer
+components/procon_bt_shim/ the C shim: Bluedroid's private structs and the esp_log hook (see below)
+scripts/images.sh          the three flash images, their checks and build.json
+HW-PARITY-INPUTS.md        what to watch for on hardware, item by item (for the parity session)
+src/main.rs                boot sequence (main.c)
+src/app.rs                 the one Bridge (a static), the task wake-ups, the start of the tasks
+src/link.rs                the UART link: RX task, parser, TX helpers, panic frame
+src/send.rs  mgr.rs  status.rs  the three tasks around Bridge::send_step, mgr_poll, status_tick
+src/debug_log.rs           debug build only: log drain, trace levels, stack and allocation report
+src/platform/mod.rs        `Esp`: Clock, HostLink, Store, System over the IDF
+src/platform/espidf/       clock, notify, tasks, NVS, UART, panic hook, chip facts, allocation counter
+src/bt/bluedroid/          start (bring-up), hidd, gap, sdp, quirks: safe; ffi: the only unsafe file
+```
+
+`unsafe` is allowed in `src/platform/espidf/*` and `src/bt/bluedroid/ffi.rs` only (`unsafe_code = "deny"` in
+`Cargo.toml`; CI greps for it). Everything else is safe Rust over those two layers. The firmware rules (settings,
+tunables, LOG texts, INFO, the state machine) are in the crate [procon-fw-core](../app/crates/procon-fw-core), the
+frames in [procon-protocol](../app/crates/procon-protocol), the board file in
+[boards/](../boards/esp32-devkit/board.toml).
+
+## What gets installed, and what it costs
+
+| What | Version | Where | Size (Windows, measured) |
+|---|---|---|---|
+| `espup` | 0.19.0 | `~/.cargo/bin` | 11 MB |
+| `ldproxy` | 0.3.5 | `~/.cargo/bin` | 1.4 MB |
+| `espflash` | 4.7.0 | `~/.cargo/bin` | 17 MB |
+| esp Rust toolchain (Xtensa rustc, std sources, libclang) | 1.100.0.0 | `~/.rustup/toolchains/esp` | 0.8 GB |
+| ESP-IDF | v5.5.3 (pinned: the release the C firmware shipped on; v5.5.6 is newer, an IDF upgrade is a separate, hardware-tested change) | `~/.espressif/esp-idf/v5.5.3` | 0.6 GB |
+| IDF tools: `xtensa-esp-elf` GCC 14.2.0, cmake, ninja, ULP, ROM ELFs, Python venv | per the IDF's `tools.json` | `~/.espressif` | 1.4 GB (+ 0.4 GB of downloads kept in `~/.espressif/dist`) |
+| Cargo registry and build | | `~/.cargo/registry`, the target dir | 0.7 GB per target dir |
+
+esp-idf-sys also installs the IDF's own clang (2.7 GB) unless told not to; `.cargo/config.toml` sets
+`ESP_IDF_INSTALL_CLANG = "false"`, because bindgen uses the libclang of the esp toolchain (`LIBCLANG_PATH`).
+
+Everything is shared between builds: `ESP_IDF_TOOLS_INSTALL_DIR = "global"` puts the IDF and its tools in
+`~/.espressif`, which is also what CI caches.
+
+## Install the toolchain
+
+Linux, macOS, WSL (needs `git`, `python3` with `venv`, and for espflash `libudev-dev` and `pkg-config` on Linux):
+
+```bash
+cargo install espup@0.19.0 ldproxy@0.3.5 espflash@4.7.0 --locked
+espup install --targets esp32 --toolchain-version 1.100.0.0 --std --export-file ~/export-esp.sh
+. ~/export-esp.sh        # in every shell that builds; it sets LIBCLANG_PATH
+```
+
+Windows (PowerShell; Git, Python 3 and the MSVC build tools must be installed, as for the app):
+
+```powershell
+cargo install espup@0.19.0 ldproxy@0.3.5 espflash@4.7.0 --locked
+espup install --targets esp32 --toolchain-version 1.100.0.0 --std --export-file $HOME\export-esp.ps1
+. $HOME\export-esp.ps1   # in every shell that builds
+```
+
+`espup` also writes `LIBCLANG_PATH` and a `PATH` entry (the esp clang) into your *user* environment on Windows.
+That puts a second `clang` in front of every other program's. Prefer to remove both (Settings, Environment
+Variables) and to dot-source `export-esp.ps1` per shell, as above: the build needs them only while it runs.
+
+The first build downloads and installs the IDF and its tools by itself (esp-idf-sys, `ESP_IDF_VERSION = "v5.5.3"`).
 
 ## Build
 
-PlatformIO, ESP-IDF 5.5 (platform `espressif32@6.13.0`, pinned: platform 7.x ships ESP-IDF 6 and a
-different Bluetooth API), Bluedroid, Classic Bluetooth only.
-
-```
-pip install platformio
+```bash
 cd firmware
-pio run                  # or: python -m platformio run
-pio test -e native       # host unit tests (needs gcc on PATH)
+. ~/export-esp.sh
+cargo build --release                      # board esp32-devkit (PROCON_BOARD in .cargo/config.toml)
+PROCON_BOARD=<id> cargo build --release    # another board of ../boards (its firmware.features must match the cargo features)
+cargo build --release --features debug-log --config .cargo/debug-log.toml     # debug build
+cargo clippy --release -- -D warnings
+cargo fmt --check
 ```
 
-The first build downloads the toolchain (about 1 GB). Settings that matter are in
-[`sdkconfig.defaults`](sdkconfig.defaults); tunables (defaults of the run-time settings, task
-priorities, UART latency, BD address prefix, colors, CoD) are in [`src/config.h`](src/config.h)
-and can be overridden with `-D` in `platformio.ini` `build_flags`.
+The ELF is `target/xtensa-esp32-espidf/release/procon-firmware`.
+
+### Windows: use a short target directory
+
+The ESP-IDF build creates paths that pass Windows' 260-character limit when the target directory is deep
+(and the repository sits in a long path). Build with a short `CARGO_TARGET_DIR` outside the repository:
+
+```powershell
+. $HOME\export-esp.ps1
+$env:CARGO_TARGET_DIR = 'C:\t\fw'            # the debug build needs another one, for example C:\t\fwd
+cargo build --release
+```
+
+`.cargo/config.toml` sets `CARGO_WORKSPACE_DIR`, so esp-idf-sys still finds `sdkconfig.defaults` and the shim
+component with the target directory elsewhere. WSL needs none of this. The debug build uses its own target
+directory (`target-debuglog`, or the second short one) so that the two IDF configurations never rebuild each other.
+
+If you change a file of `components/procon_bt_shim` (its `CMakeLists.txt`, `Kconfig` or a C file, not the header),
+run `cargo clean -p esp-idf-sys --release` first: esp-idf-sys only rebuilds the IDF when its own inputs change.
+
+### Tunables and build tags
+
+- `PROCON_*` environment variables override the build-time tunables of
+  [procon-fw-core](../app/crates/procon-fw-core/src/tunables.rs) (the former `config.h` values of the C firmware), range
+  checked: `PROCON_CFG_MIN_GAP_MS=30 cargo build --release`. An unknown `PROCON_*` name fails the build.
+- `PROCON_GIT=<short sha>[-dirty]` is the build tag INFO reports.
+- `PROCON_DEBUG_HOST=48:F1:EB:00:11:22` (debug build only) fixes the host address the debug build pages.
+- `build.rs` writes the generated constants to `OUT_DIR` (`board.rs`, `tunables.rs`, `build_info.rs`), fails when the
+  board is unknown or not buildable by this crate, and when `--features debug-log` and the `sdkconfig.debug` layer
+  do not come together.
+
+## Images
+
+```bash
+bash scripts/images.sh [--board esp32-devkit] [--target-dir DIR] [--out DIR] [--variant debug-log] [-- <cargo args>]
+```
+
+(Run it with `bash`: a checkout on Windows does not keep the executable bit. The cargo arguments after `--` are the
+ones of the build, for example `-- --locked` or, for the debug-log build,
+`--variant debug-log --target-dir target-debuglog -- --locked --features debug-log --config .cargo/debug-log.toml`;
+the script needs them to ask cargo which IDF build the ELF came from, see the table.)
+
+Writes `bootloader.bin`, `partitions.bin`, `firmware.bin` and `build.json` into `out/<board>` and checks them:
+
+| Image | How | Check |
+|---|---|---|
+| `firmware.bin` | `espflash save-image --chip esp32 --flash-size 4mb --flash-mode dio --flash-freq 40mhz` on the ELF | header bytes 2..3 (`02 20`) equal the board file's and the C firmware's (frozen in the script); fits the app partition (0x180000), warns above the 1,100,000 byte budget |
+| `partitions.bin` | `espflash partition-table ../boards/<id>/partitions.csv --to-binary` | sha256 `a11982a2601a607baadac94c0f21fdb7fdbf910249ed5ba58af40be62c2ee98a`, the table the C firmware shipped (frozen in the script) |
+| `bootloader.bin` | the one esp-idf-sys built for **this** build: cargo names it (`cargo build --message-format=json`, the `out_dir` of esp-idf-sys, read by `scripts/idf_out_dir.py`), never a glob: a target directory can hold several IDF builds (an older opt-level, a restored CI cache). The script fails when cargo names none or two, and when its own `cargo build` would have rebuilt the firmware | fits before the partition table (0x7000); names ESP-IDF v5.5.3 |
+
+The script needs a bash (Linux, WSL, Git Bash), `espflash`, `cargo` (the esp environment), and Python 3.11 or newer.
+`scripts/prune_idf_builds.sh <target-dir> -- <cargo args>` deletes the IDF builds the current one does not use (CI runs it
+before the cache is saved). The debug-log build is its own
+artifact (`build.json` has `"debug": true`) and is never bundled in the app.
 
 ## Flash
 
-```
-pio run -t upload                          # auto-detects the port
-pio run -t upload --upload-port COM5       # or name it
+Use the app's *Flash from file* with the folder of the three images, or its `flash_cli` example (the checked path: it
+refuses an image that does not fit the board, keeps the `nvs` range and verifies). There is no cargo `runner`: `cargo
+run` would let espflash write its own default bootloader and partition table. Never use `--monitor`: UART0 carries the
+binary protocol, and the IDF console is off (`CONFIG_ESP_CONSOLE_NONE`); reading the port with a terminal shows binary
+noise, and logs travel as `LOG` frames that the PC bridge prints.
+
+```bash
+# from app/: the example of crates/firmware-flash (--dry-run prints the plan and writes nothing)
+cargo run -p firmware-flash --example flash_cli -- --port COM5 --dir ../firmware/out/esp32-devkit
+
+# or by hand
+espflash write-bin --baud 460800 0x1000 out/esp32-devkit/bootloader.bin
+espflash write-bin --baud 460800 0x8000 out/esp32-devkit/partitions.bin
+espflash write-bin --baud 460800 0x10000 out/esp32-devkit/firmware.bin
 ```
 
 - Close the PC bridge app first: only one program may hold the serial port.
 - If the upload cannot enter the bootloader, hold **BOOT**, tap **EN**, release BOOT, retry.
-- `pio device monitor` is **not usable**. UART0 carries the binary bridge protocol, the IDF
-  console is disabled (`CONFIG_ESP_CONSOLE_NONE`) and logs travel as `LOG` frames that the PC
-  bridge prints. Reading the port with a terminal shows binary noise.
-- `pio run -t upload` does not touch the NVS partition, so the stored Switch and the pairing keys
-  survive a re-flash. `pio run -t erase` wipes them: pair again afterwards.
+- A normal flash does not touch the `nvs` partition, so the stored Switch and the pairing keys survive a re-flash
+  (the Rust firmware reads the same keys as the C one). Erasing `nvs` (`flash_cli --erase-nvs`, or the app's option)
+  wipes them: pair again afterwards.
+- The release bundle in the app (*Flash bundled firmware*) holds these three images per board.
 
-Upload speed is 460800. Raise `upload_speed` in `platformio.ini` if the board allows.
+## The C shim
+
+`components/procon_bt_shim` is one ESP-IDF component, registered with esp-idf-sys through
+`[[package.metadata.esp-idf-sys.extra_components]]` in `Cargo.toml`. It holds what cannot be written safely in Rust:
+`bt_shim.c` (the former C firmware's `bt_btc.c` with a `shim_` prefix, logic unchanged: it reads Bluedroid's private
+`tACL_CONN`, `tBTM_PM_MCB`, `tHID_CONN`, `btm_cb`, `l2cb`, `hd_cb`), and `debug_hook.c` (the `esp_log` `vprintf` hook,
+because stable Rust cannot take a `va_list`). Its public header `include/procon_bt_shim.h` has plain C types only;
+bindgen turns it into `esp_idf_sys::shim`, and `src/bt/bluedroid/ffi.rs` wraps every call. No project logic goes in
+the shim.
+
+- It is compiled with the bt component's private include directories (the list of the C firmware's CMake file)
+  against exactly this IDF, with `-Wall -Werror`. esp-idf-sys passes `-w` (no warnings) for the whole IDF; the
+  component's `CMakeLists.txt` removes it for its own files, so `-Werror` means something.
+- `CONFIG_PROCON_DEBUG_LOG` (component `Kconfig`, set by `sdkconfig.debug`) compiles the hook in. The debug functions
+  exist in every build and do nothing without it.
+- Two functions are not stack operations, both in `chip_info.c`, because the esp-idf-sys bindings cannot express
+  them: `shim_chip_revision` (they do not include `esp_chip_info.h`) and `shim_bt_controller_init_default`
+  (`BT_CONTROLLER_INIT_CONFIG_DEFAULT()` is a function-like C macro that fills the controller config from this
+  build's sdkconfig; bindgen skips it, and copying its fields into Rust would be a guess that breaks silently).
+
+## sdkconfig
+
+`sdkconfig.defaults` is the C firmware's file, so Bluedroid, NVS and the bootloader behave the same (the file's
+header lists every difference and why): the two stack sizes (main task 8192, BTC task 6144, because Rust formatting
+needs more stack than `vsnprintf`; in the debug layer BTC is 8192 against the C debug build's 6144, the same 2048 for
+the trace on top of each normal stack), the missing partition-table lines (the table is produced from
+`boards/<id>/partitions.csv`, the app reads it from flash), and a few Rust additions. Keep every other key as it is:
+the shipped timing was tuned on it.
+
+`CONFIG_COMPILER_OPTIMIZATION_DEBUG=y` matters too: the IDF's C code is built `-Og`, as in the C firmware.
+esp-idf-sys derives that from the opt-level of its own package, so `Cargo.toml` sets
+`[profile.release.package.esp-idf-sys] opt-level = 1` (with `"s"` it would be `-Os`); the Rust code stays `"s"`.
+
+## CI
+
+Job `firmware-rs-build` of [ci.yml](../.github/workflows/ci.yml), one run per board of `boards ... matrix`:
+the `unsafe` check, build, clippy, fmt, the images and their checks (the frozen `partitions.bin` hash among them),
+the debug-log build and images, the tunables checks, and last the pruning of stale IDF builds. Artifacts:
+`firmware-<board>` and `firmware-<board>-debug-log` (the `stage` example reads their `build.json`). The job
+`app-windows` stages the `firmware-<board>` artifacts into the bundle the app embeds and checks it.
+
+- Cache: `~/.rustup/toolchains/esp`, the three tools, `~/.espressif/{esp-idf,tools,python_env}` (not `dist`, the
+  download archives), `firmware/target` and `target-debuglog`. Key: board, the pinned versions, and the hash of
+  `Cargo.lock`, `sdkconfig.*` and `components/**` (not `boards/**`: the board files do not enter the IDF build); a
+  change of any of them still restores the previous cache and rebuilds only what changed. The step "Prune stale IDF
+  builds" runs before the cache is saved and deletes every esp-idf-sys build directory but the current one, so a
+  cache does not grow by one IDF build (about 250 MB) per key.
+- Cold run (empty cache): installing the tools, the esp toolchain and the IDF with its tools, then two IDF
+  compiles: plan for about 30 to 40 minutes. Warm run (hit): a few minutes.
+- The size gate fails above the app partition (1,572,864 bytes) and warns above the 1,100,000 byte budget.
+
+## Implementation
+
+What the firmware does is the parity list of [docs/V2-DESIGN.md](../docs/V2-DESIGN.md) section 2 (F01-F82). The
+decisions of F17-F81 are the bridge core's: `app/crates/procon-fw-core/src/bridge/README.md` maps each id to its
+function and its simulation test. This crate does the rest, in the order of the C firmware's `main.c` and
+`bt_hid_start`.
+
+### Boot (`src/main.rs`)
+
+1. `panic::install` (the hook: LOG `panic: <file>:<line>`, then the abort), then `nvs_store::init` (F01: erase and
+   initialise again on `NO_FREE_PAGES` / `NEW_VERSION_FOUND`).
+2. `Bridge::load_settings` (F02), before the link starts.
+3. `link::start`: the UART driver is installed from the `link_rx` task on core 1 (F09, F10); the boot waits up to 2 s
+   (F03). Debug build: `debug_log::start` (F80).
+4. `Bridge::boot`: neutral RUMBLE, INFO, `procon-bridge <ver> boot, reset reason <n>`, `settings: ...` (F04, F82, F05).
+   `nvs init failed 0x..` / `bluetooth start failed 0x..` follow on a failure (F06).
+5. `bt::bluedroid::start::start` (F45-F49), see below; then the main task only sleeps, and after a failed start it
+   pushes STATUS idle every second (F06).
+
+### Bluetooth bring-up (`src/bt/bluedroid/start.rs`)
+
+| Step | Call | ID |
+|---|---|---|
+| BD address: NVS `bdaddr` if unicast, else OUI `7C:BB:8A` + 3 random bytes, saved; base MAC = address minus 2 in the last byte | `bd_addr_policy`, `esp_base_mac_addr_set` | F45 |
+| BLE memory released; controller init (the shim: the config is a C macro) and enable Classic; `esp_bt_sleep_disable`; TX power N0..P9 | `esp_bt_controller_*`, `esp_bredr_tx_power_set` | F46 |
+| Bluedroid init and enable; the auth-complete hook | `esp_bluedroid_*`, `shim_install_auth_complete_hook` | F47, F54 |
+| `Bridge::bt_started` (stored host, the three set-up LOG lines) | | F45-F47 |
+| GAP callback, name `Pro Controller`, SSP IO capability "none"; SSP confirm and PIN `0000` replies in `gap.rs` | `esp_bt_gap_*` | F48 |
+| HID device callback, `esp_bt_hid_device_init`; INIT registers the app (170-byte descriptor, 50-byte SDP strings, subclass 0x08, zero QoS) | `hidd.rs` | F31, F49 |
+| REGISTER_APP: CoD 0x002508 set before scan, SDP init and the Device ID record (`sdp.rs`), the three Bluetooth tasks start, then the bridge links the policy and pairs or reconnects | `hidd.rs`, `app::start_tasks` | F49 |
+
+### Tasks (docs/V2-DESIGN.md 3.6; D8: same cores, priorities and periods as the C firmware)
+
+| Task | Core | Prio | Stack | Loop |
+|---|---|---|---|---|
+| `link_rx` | 1 | 6 | 6144 | read, parse, PONG, `Bridge::on_input` / `on_input_end` / `on_command` / `on_config` (`link.rs`) |
+| `bt_send` | 1 | 8 | 6144 | `Bridge::send_step`: `Idle` = wait for a wake; `Wait` = arm the `esp_timer` one-shot, wait `max(gap, wait) + 20 ms`; `Sent` = go again (`send.rs`, F36) |
+| `bt_mgr` | 1 | 4 | 8192 | wait for a wake, 200 ms at most, then `Bridge::mgr_poll` (`mgr.rs`) |
+| `bt_status` | 1 | 3 | 4096 | 1 s sleep, then `Bridge::status_tick` (`status.rs`) |
+| `dbg_log` (debug) | 1 | 2 | 4096 | drain the shim's log ring into LOG frames (`debug_log.rs`) |
+| BTC, BTU, controller, `esp_timer` | 0 | IDF | IDF (BTC 6144) | Bluedroid; every stack callback runs in BTC |
+
+The priorities and the core are tunables (`PROCON_SEND_TASK_PRIO`, `PROCON_RX_TASK_PRIO`, `PROCON_MGR_TASK_PRIO`,
+`PROCON_STATUS_TASK_PRIO`, `PROCON_TASK_CORE`). The wake-ups are FreeRTOS task notifications
+(`platform/espidf/notify.rs`): one bit mask, every wake re-evaluates, as in C.
+
+### Hot paths
+
+`link_rx`, `bt_send` and every Bluedroid callback allocate nothing, format nothing per report, and hold no lock
+across a stack call: the buffers are static or on the stack, LOG is written on state changes only, and the bridge's
+shared state is behind the global `critical-section` of `platform/espidf/critical.rs` (an IDF spinlock with interrupts masked; copies of at most 48 bytes). The debug build
+checks it: a counting global allocator reports allocations on those tasks (`hot allocs:`), and the stack high-water
+of every task is logged 10 s into streaming and every 60 s after (`stack hw:`).
+
+### Where the rest of the parity list lives
+
+| IDs | Home |
+|---|---|
+| F01-F06, F82 (boot) | `main.rs`, `Bridge::boot` |
+| F07, F08 | `sdkconfig.defaults`, `build.rs` |
+| F09-F16 (the link) | `link.rs`, `platform/espidf/uart_link.rs` |
+| F17-F30, F32-F44, F51-F53, F56-F81 | `procon-fw-core` `bridge` (`bridge/README.md`) |
+| F31 | `bt/bluedroid/hidd.rs` over `core::identity` |
+| F45-F49 | `bt/bluedroid/start.rs`, `hidd.rs`, `gap.rs`, `sdp.rs` |
+| F36 | `send.rs` |
+| F50, F79 (NVS) | `platform/espidf/nvs_store.rs`, `Bridge::mgr_poll` |
+| F54, F55, F57, F58, F60-F62, F66 (stack repairs) | the shim, through `bt/bluedroid/quirks.rs` |
+| F80, F81 | `debug_log.rs`, `components/procon_bt_shim/debug_hook.c`, the core's `debug-cmds` |
+
+Every id with its `file:line`: [F-COVERAGE.md](F-COVERAGE.md). What to look at on a chip, item by item:
+[HW-PARITY-INPUTS.md](HW-PARITY-INPUTS.md).
 
 ## Pairing with the Switch 2
 
@@ -136,7 +393,7 @@ authenticates us and never asks us to authenticate it, so the flag is never set.
 authentication takes about 30 ms, the interrupt channel request arrives in that time, and the HID
 device (`hidd_conn.c`) accepts PSM 0x13 only after PSM 0x11 was accepted, so it rejects it.
 
-Fix (`bt_btc.c`): set `BTM_ACL_LEGACY_AUTH_SELF` ourselves, so the control channel is accepted at once
+Fix (`components/procon_bt_shim/bt_shim.c`): set `BTM_ACL_LEGACY_AUTH_SELF` ourselves, so the control channel is accepted at once
 and the interrupt channel finds it open: for a fresh pairing in a wrapper around BTM's
 authentication-complete callback (same Bluedroid task, right after the stack reset the flag; SSP
 authenticates both sides, so the flag is true), for a reconnection of the stored host when the ACL link
@@ -184,7 +441,7 @@ has the same shape (escalation, `now active`, refusals for 17 s, then the Switch
 `sniff=0` the link is active before this can happen; whether that avoids it was not tested (the Switch
 had left its pairing screen and no longer pages a forgotten controller), the watchdog is the safety net.
 
-**The watchdog** (`link_watch.c`, polled by the manager task every 200 ms) acts when fewer than 10
+**The watchdog** (`procon-fw-core` `watch.rs`, polled by the manager task every 200 ms) acts when fewer than 10
 reports (`LINK_WATCH_MIN_REPORTS`) were accepted in 1.5 s (`PROCON_WATCH_REPAIR_MS`) while the link is up
 and not closing:
 
@@ -226,29 +483,36 @@ is 0 when found. A Windows inquiry uses the general inquiry access code only (se
 
 ## Debug build (Bluedroid trace over the LOG frames)
 
-`esp32debug` is the normal firmware plus the Bluedroid trace of HCI, BTM, L2CAP, SDP, GAP, HID device,
-BTA, BTIF and BTC at DEBUG level, written by the stack through `esp_log` and sent to the PC as `LOG`
-frames (`src/debug_log.c`: an `esp_log_set_vprintf` hook formats into a 200-character buffer, copies
-into a 12 KB ring buffer without waiting, and a low-priority task sends the lines; lines that do not
-fit are dropped and counted: `dbg: N log lines dropped`). Settings: [`sdkconfig.debug`](sdkconfig.debug)
-on top of `sdkconfig.defaults` (separate `sdkconfig.esp32debug`, so the normal build stays quiet), the
-define `PROCON_DEBUG_LOG=1`.
+The debug build is the normal firmware plus the Bluedroid trace of HCI, BTM, L2CAP, SDP, GAP, HID device, BTA,
+BTIF and BTC at DEBUG level, written by the stack through `esp_log` and sent to the PC as `LOG` frames
+(`src/debug_log.rs` and the shim's `debug_hook.c`: an `esp_log_set_vprintf` hook formats into a 200-character
+buffer, copies into a 12 KB ring buffer without waiting, and the low-priority `dbg_log` task sends the lines; lines
+that do not fit are dropped and counted: `dbg: N log lines dropped`). Settings: [`sdkconfig.debug`](sdkconfig.debug)
+on top of `sdkconfig.defaults`, in its own target directory (`target-debuglog`), so the normal build stays quiet and
+the two IDF configurations never rebuild each other. The cargo feature `debug-log` also turns on the debug
+commands below and the counting allocator (`hot allocs:`) and stack high-water (`stack hw:`) reports.
 
 ```
-pio run -e esp32debug -t upload --upload-port COM3
-cd app; cargo run -p bridge-core --release --example headless -- --port COM3 --pair 2>&1 | Out-File -Encoding utf8 run.log     # PowerShell
+cd firmware
+cargo build --release --features debug-log --config .cargo/debug-log.toml
+bash scripts/images.sh --variant debug-log --target-dir target-debuglog --out out/esp32-devkit-debug-log \
+  -- --locked --features debug-log --config .cargo/debug-log.toml
+cd ../app; cargo run -p firmware-flash --example flash_cli -- --port COM3 --dir ../firmware/out/esp32-devkit-debug-log
+cargo run -p bridge-core --release --example headless -- --port COM3 --pair 2>&1 | Out-File -Encoding utf8 run.log     # PowerShell
 ```
 
-The bridge prints every line as `[esp32] D (ms) BT_L2CAP: ...`; the firmware's own lines carry the
-same stamp (`I (ms) app: ...`), so both interleave in order. What to read: `BT_L2CAP` connect requests
-and `L2CA_ConnectRsp` results, `BT_HIDD hidd_l2cif_*` (accepted or rejected channels), `BT_BTM`
-security (`btm_sec_execute_procedure`, `Start authentication`, `btm_proc_sp_req_evt`, link key type),
-`BT_HCI` events and commands. The trace is switched on at boot and whenever a link drops or the
-watchdog fires, and **off 2.4 s into streaming** (`debug_log_trace`): streaming at full rate used to
-flood the ring buffer and congest the link. Expect noise lines (`BTM_ReadDiscoverability` every 200 ms:
-the firmware's own CoD check). Delete `sdkconfig.esp32debug` after editing `sdkconfig.debug`. The log
-level is INFO globally with the `BT_*` tags raised to DEBUG at run time: a DEBUG default level made the
-firmware stay silent at boot (not investigated).
+(The debug-log images are never bundled in the app: flash them from the folder, with *Flash from file* or the
+`flash_cli` example above.)
+
+The bridge prints every line as `[esp32] D (ms) BT_L2CAP: ...`; the firmware's own lines carry the same stamp
+(`I (ms) app: ...`), so both interleave in order. What to read: `BT_L2CAP` connect requests and `L2CA_ConnectRsp`
+results, `BT_HIDD hidd_l2cif_*` (accepted or rejected channels), `BT_BTM` security (`btm_sec_execute_procedure`,
+`Start authentication`, `btm_proc_sp_req_evt`, link key type), `BT_HCI` events and commands. The trace is switched
+on at boot and whenever a link drops or the watchdog fires, and **off 2.4 s into streaming** (`debug_log.rs`):
+streaming at full rate used to flood the ring buffer and congest the link. Expect noise lines
+(`BTM_ReadDiscoverability` every 200 ms: the firmware's own CoD check). The log level is INFO globally with the
+`BT_*` tags raised to DEBUG at run time: a DEBUG default level made the firmware stay silent at boot (not
+investigated).
 
 Extra COMMAND bytes exist in this build only (send them with `procon_input --command HEX@SECONDS`, see below):
 
@@ -262,7 +526,7 @@ Extra COMMAND bytes exist in this build only (send them with `procon_input --com
 | 0x75 | set the HID layer's stale congested flag on the live link |
 | 0x76 | toggle the stale-flag fixes off and on, to reproduce the bug they cure |
 
-`-DPROCON_DEBUG_HOST_BYTES=0x48,0xF1,...` (for example through `PLATFORMIO_BUILD_FLAGS`) makes the debug
+`PROCON_DEBUG_HOST=48:F1:...` (a build environment variable, debug build only) makes the debug
 build page that console when none is stored, and keep it in NVS: it gets a bonded session back after a
 forget when the Switch is no longer on the pairing screen (the Switch accepted a fresh pairing from a
 page of ours this way).
@@ -295,7 +559,7 @@ a neutral `RUMBLE` frame (`00 01 40 40 00 01 40 40`) so the PC stops the motors.
 sends it once at boot too, and forgets its "last rumble" cache each time, so the next real rumble
 from the Switch is always sent.
 - Three failed authentications in a row against the stored Switch (it forgot us) also forgets it.
-- Hard reset: `pio run -t erase`, then `pio run -t upload`.
+- Hard reset: flash with *Erase pairing and settings* in the app's Firmware section (`flash_cli --erase-nvs`).
 
 On the Switch side remove the old "Pro Controller" entry too (Controllers -> Change Grip/Order, or
 Settings -> Controllers and Accessories) before pairing again, otherwise it may keep trying an old key.
@@ -315,7 +579,7 @@ Settings -> Controllers and Accessories) before pairing again, otherwise it may 
 | UART RX | RX FIFO full threshold 16 bytes and RX timeout 2 symbols (about 22 us) so a frame reaches the RX task right after its last byte; the task blocks for one byte (10 ms timeout), then reads whatever is already buffered without waiting; the driver is installed from the RX task, so its interrupt runs on core 1 |
 | PING / CONFIG | PING is answered with PONG from the RX task the moment the frame is parsed (the clock is read with the TX lock held), before the send task is woken for any INPUT frame of the same serial read; CONFIG is validated, applied, saved to NVS by the manager task, and answered with a LOG line |
 | STATUS | on every state change, on COMMAND 0x02, once a second; byte 1 is the last player-light byte the Switch set |
-| INFO | protocol revision 2 (PROTOCOL.md 0x25): once at boot, right after the neutral RUMBLE and before the boot LOG lines, and on every COMMAND 0x03. Reports implementation 1 (C), firmware version 0.3.0, capabilities (Classic HID, plus debug commands in the debug build), chip, chip revision, Bluetooth address, board id `esp32-devkit` and an optional build tag. The address is the stack's own once Bluetooth runs, else the one stored in NVS, or zeros in the boot INFO of a very first boot (ask again with COMMAND 0x03). A firmware older than 0.3.0 answers COMMAND 0x03 with `command: unknown 0x03` |
+| INFO | protocol revision 2 (PROTOCOL.md 0x25): once at boot, right after the neutral RUMBLE and before the boot LOG lines, and on every COMMAND 0x03. Reports implementation 2 (Rust), the firmware version of `Cargo.toml`, capabilities (Classic HID, plus debug commands in the debug build), chip, chip revision, Bluetooth address, board id `esp32-devkit` and an optional build tag. The address is the stack's own once Bluetooth runs, else the one stored in NVS, or zeros in the boot INFO of a very first boot (ask again with COMMAND 0x03). A firmware older than 0.3.0 answers COMMAND 0x03 with `command: unknown 0x03` |
 | STATS | once a second while STATUS is 3 or 4: see "Reading STATS" |
 | LOG | boot (version, reset reason, settings), Bluetooth setup (sleep disable and TX power results), BD address, class of device, link policy, first 40 subcommands per connection (SPI reads with address), connect/disconnect, ACL disconnect reason code, auth results, link power mode (one line per second, only when the number of sniff entries changed), sniff policy changes of the live link, sniff pause length, input active/neutral, gap back-off steps (`send refused (status S reason R), gap now N ms`, `no refusal for N ms, gap back to N ms`), watchdog lines, `cfg ...` answers |
 | UART | 921600 8N1 on GPIO1/GPIO3. Resyncing parser on `A5 5A` with CRC-8, replays the buffer after a bad candidate so a frame hidden behind a false sync is still found, drops stalled partial frames after 50 ms, survives the boot ROM text |
@@ -330,8 +594,8 @@ Switch, 3 connected and handshaking, 4 streaming 0x30.
 Goal: the shortest delay from an INPUT frame arriving on the serial cable to the 0x30 report
 going to the Switch, without reflashing to try other settings.
 
-Path of one frame: UART RX FIFO -> RX task (core 1, priority 6) -> `bt_hid_on_input` stores and
-time-stamps it; once the read is parsed (any PING of that read is answered first) `bt_hid_on_input_end`
+Path of one frame: UART RX FIFO -> RX task (core 1, priority 6) -> `Bridge::on_input` stores and
+time-stamps it; once the read is parsed (any PING of that read is answered first) `Bridge::on_input_end`
 notifies the send task with `xTaskNotify` -> send task (core 1, priority 8, so it preempts the RX
 task at once) -> `esp_bt_hid_device_send_report` -> Bluedroid BTC task (core 0) -> controller.
 
@@ -342,7 +606,7 @@ HID API reports when a report left the radio.
 
 | Part | What it does |
 |---|---|
-| UART | FIFO full threshold 16 bytes, RX timeout 2 symbols: a 50-byte frame reaches the task about 22 us after its last byte, not after the driver defaults (120 bytes / 10 symbols). Values in `config.h` |
+| UART | FIFO full threshold 16 bytes, RX timeout 2 symbols: a 50-byte frame reaches the task about 22 us after its last byte, not after the driver defaults (120 bytes / 10 symbols). Values in `procon-fw-core` `tunables.rs` |
 | Send mode 1 (default) | sends when an INPUT frame arrives. At most one report per min gap (default 6 ms): a frame that arrives inside the gap is sent when the gap ends, one that arrives after it is sent at once. With no new frame, a keep-alive of the old state goes out `max(gap, 15 ms)` after the last report (`PROCON_KEEPALIVE_MS`; a keep-alive due exactly at the gap's end would make this mode identical to mode 0) |
 | Send mode 0 | fixed tick of the min gap, from `esp_timer` microseconds |
 | Waiting | an `esp_timer` one-shot (microseconds) wakes the send task at the end of the gap or hold; a new INPUT frame or config change wakes it earlier. The wait is also bounded (`max(gap, wait) + 20 ms`), so a lost wake-up costs one pass. No polling, no FreeRTOS tick quantisation |
@@ -350,7 +614,7 @@ HID API reports when a report left the radio.
 | Back-off | congestion back-off by time, see "Congestion back-off" below. The handshake still runs at 66 ms. A CONFIG for key 0x01 ends a back-off |
 | Failed send call | when `esp_bt_hid_device_send_report` itself returns an error (not a refusal event), the send task holds reports for 45 ms like after a refusal instead of retrying at once |
 | Closing | a Switch sleep request (subcommand 0x06), a disconnect request, a forget, a virtual-cable unplug and `ESP_HIDD_CLOSE_EVT` set a "closing" flag (cleared by the next connection): no 0x30 is sent from then on, in particular before `esp_bt_hid_device_disconnect` is called, so a send cannot make the stack page the host by itself. A send call already inside the stack at that instant is the only one that can still slip through |
-| Sniff pause | the first sniff entry of a connection, if it happens before streaming starts, holds reports for `PROCON_SNIFF_PAUSE_MS` (250 ms, `config.h`); a LOG line says how long they were really held. Later sniff entries (Bluedroid asks after every report) hold nothing and are only counted |
+| Sniff pause | the first sniff entry of a connection, if it happens before streaming starts, holds reports for `PROCON_SNIFF_PAUSE_MS` (250 ms, `tunables.rs`); a LOG line says how long they were really held. Later sniff entries (Bluedroid asks after every report) hold nothing and are only counted |
 | Gyro | scaled by the real elapsed time (microseconds) since the last accepted report, see "IMU in the report" |
 | Tasks | all firmware tasks on core 1. Core 0 holds the Bluetooth controller and the Bluedroid host tasks (BTC 18, BTU 19; `CONFIG_BTDM_CTRL_PINNED_TO_CORE=0`, `CONFIG_BT_BLUEDROID_PINNED_TO_CORE=0`) and the `esp_timer` task, so radio work never delays the UART or the send path |
 | Bluetooth | max BR/EDR TX power (`esp_bredr_tx_power_set(N0, P9)`, +9 dBm), modem sleep off (`esp_bt_sleep_disable()`, `CONFIG_BTDM_CTRL_MODEM_SLEEP=n`, no `CONFIG_PM_ENABLE`) |
@@ -361,7 +625,7 @@ HID API reports when a report left the radio.
 
 The stack refuses every `esp_bt_hid_device_send_report` while the L2CAP channel is congested
 (`HID_CONN_FLAGS_CONGESTED`), so a spell of congestion gives a burst of refusals, one per attempt.
-The back-off reacts to the spell, not to each refusal (pure logic in `pace.c`, `pace_backoff_*`):
+The back-off reacts to the spell, not to each refusal (pure logic in `procon-fw-core` `pace.rs`, `Backoff`):
 
 - Every refused 0x30 holds reports for `PROCON_SEND_BACKOFF_MS` (45 ms), and the unsent report's
   motion goes into the next one (the "last sent" time is rolled back only if it still is the
@@ -381,11 +645,11 @@ With a gap longer than the INPUT period P (6 to 8 ms against 4 ms), the age of t
 carries is set by the phase of the first send and stays there. Because the send after an aligned one
 is gap-driven and every cycle adds the timer / wake / build latency (50..150 us) to the phase, an
 aligned send drifts away by that much per report. The send task keeps an EWMA (1/8) of P in
-`bt_hid_on_input`; when the gap and any hold have ended, a frame is pending and its age is at least
+`Bridge::on_input`; when the gap and any hold have ended, a frame is pending and its age is at least
 `PROCON_ALIGN_MIN_AGE_US` (600 us), it waits for the next INPUT, until
 `min(P - age + 300 us, PROCON_ALIGN_MAX_DEFER_US)` (3500 us) at most. The next INPUT wakes the task
 and goes out with an age near 0; with no INPUT, the deadline sends the pending frame. The cadence is
-never faster than the gap. `test_pace.c` simulates it with 50..150 us of latency and 4 ms +-200 us
+never faster than the gap. `pace::tests` simulates it with 50..150 us of latency and 4 ms +-200 us
 pad frames: the average carried age is about 0.35 ms (2.0 ms without alignment), the shortest
 interval between sends exactly the gap, 229 reports per second instead of 246 (about 7% fewer: the
 price of the correcting waits). With +-400 us of jitter the average rises to about 0.75 ms.
@@ -394,7 +658,7 @@ second frame: 125 reports a second, the report 0.06 to 0.2 ms behind its frame.
 
 The first proposal for this feature was a trigger at P/2 and a 2 ms deferral. The simulation shows
 the age then saws between 0 and 2 ms (average about 1 ms) because of the drift, so the defaults are
-the ones above; `-DPROCON_ALIGN_MIN_AGE_US=0 -DPROCON_ALIGN_MAX_DEFER_US=2000` restores that rule.
+the ones above; `PROCON_ALIGN_MIN_AGE_US=0 PROCON_ALIGN_MAX_DEFER_US=2000` (build environment) restores that rule.
 
 ### Timing: INPUT arrival to send call
 
@@ -423,7 +687,7 @@ The PC sends `key (u8), value (u16 LE)`. The firmware validates it, applies it a
 also on the live link, through the BTC task), saves it to NVS (written by the manager task, never on
 the UART or send task) and answers with a LOG line: `cfg 0x01=12`, or `cfg 0x05 rejected` when the
 key is unknown or the value out of range (nothing changes). Values load at boot; a stored value that is
-out of range falls back to its default. Defaults live in `config.h` (`PROCON_CFG_*`); a key never set
+out of range falls back to its default. Defaults live in `procon-fw-core` `tunables.rs` (`PROCON_CFG_*`, overridable at build time); a key never set
 follows the default of the running build.
 
 | Key | Meaning | Range | Default |
@@ -481,7 +745,7 @@ the Switch 2 link carries about 65 reports a second, with about 2 refused a seco
 
 How sniff is refused, and why the default policy alone is not enough:
 
-- `BTM_SetDefaultLinkPolicy` (config.h `PROCON_LINK_POLICY_NO_SNIFF`) only changes the policy the
+- `BTM_SetDefaultLinkPolicy` (the tunable `PROCON_LINK_POLICY_NO_SNIFF`) only changes the policy the
   controller gets when an ACL link is created. Bluedroid's HID power manager (`bta_hd_act.c` busy /
   idle after every report, `bta_dm_cfg.c` SNIFF5) decides from a different value, BTA's own per-peer
   `link_policy` (`bta_dm_pm_set_mode` checks `p_peer_device->link_policy & HCI_ENABLE_SNIFF_MODE`),
@@ -492,8 +756,8 @@ How sniff is refused, and why the default policy alone is not enough:
   HCI_ENABLE_PARK_MODE | HCI_ENABLE_HOLD_MODE, peer)`. That edits BTA's per-peer record, writes it to
   the controller (HCI Write Link Policy Settings, so the Switch's own sniff requests are refused too)
   and is meant to wake a link that is already in sniff. With key 0x04 = 1 it calls `bta_sys_set_policy`
-  with the same bits. The call lives in `src/bt_btc.c`, the only file built with the bt component's
-  private include directories (see `src/CMakeLists.txt`): real prototypes, `BTA_ID_HD` (20) from the
+  with the same bits. The call lives in `components/procon_bt_shim/bt_shim.c`, the only file built with the bt component's
+  private include directories (see its `CMakeLists.txt`): real prototypes, `BTA_ID_HD` (20) from the
   stack's header.
 - **Why not from the start of the link: the Switch 2 insists on sniff at link set-up.** With the
   policy cleared at `ESP_HIDD_OPEN_EVT` (or sniff refused in the default policy) the Switch 2
@@ -510,7 +774,7 @@ How sniff is refused, and why the default policy alone is not enough:
   about half of the reconnections). Every power command is then stored behind it for ever. The
   firmware checks every 200 ms (manager task): while sniff is refused and STATS shows a sniff
   interval, it clears the policy again, drops the stale marker and sends HCI Exit_Sniff_Mode itself
-  (`bt_btc_force_active`); the controller's mode-change event then updates BTM. In every test one
+  (`shim_force_active`); the controller's mode-change event then updates BTM. In every test one
   retry was enough. The LOG says `sniff N slots although refused: clearing the link policy again (try
   K)` and `pm: acl 0x.. state 0x.. interval N, power command pending on 0x..`.
 - A CONFIG change of key 0x04 (or 0xFF) while connected is posted to the BTC task with
@@ -539,8 +803,8 @@ lines. Try, in order, each for a minute of play:
 2. Switch to the fixed cadence: key 0x02 = 0 (steadier spacing than on-arrival).
 3. If the link is in sniff (STATS sniff interval not 0) although key 0x04 = 0, see "Sniff mode"; with
    sniff allowed (key 0x04 = 1) use a gap near the sniff interval.
-4. Only then change the build: `-DPROCON_BT_TX_POWER_MAX=ESP_PWR_LVL_P3`, a longer
-   `-DPROCON_SEND_BACKOFF_MS=...`.
+4. Only then change the build: `PROCON_BT_TX_POWER_MAX=5` (`ESP_PWR_LVL_P3`; 7 is +9 dBm), a longer
+   `PROCON_SEND_BACKOFF_MS=...` (environment variables of `cargo build`).
 
 If STATS shows `rep 0` with the link up, read "Connected but nothing works" instead.
 
@@ -560,7 +824,7 @@ Key 0xFF returns to the defaults.
   CONFIG) disables the flash cache for a few ms; during that time the UART interrupt is delayed and
   a 128-byte hardware FIFO holds about 1.4 ms at 921600 baud, so one INPUT frame may be lost and the
   parser resyncs on the next one (4 ms later). Harmless for a setting change; enabling the option
-  needs an `sdkconfig` change.
+  needs an `sdkconfig.defaults` change.
 
 ## Known limitations
 
@@ -570,9 +834,10 @@ Most of these are the things a hardware session must check.
    the bonded console after a reset or a drop (the ESP32 pages the Switch; the Switch never paged the
    bonded ESP32 in a 20 s test, only when a fresh pairing was open) and five-minute runs were done on
    a Switch 2; the rest comes from the reference implementations below plus ESP-IDF source reading.
-   Build, host unit tests (parser, CRC, report logic, SPI image, config rules, send pacing and
-   back-off and alignment, STATS, stuck-link watchdog, INFO packing: 150 cases; bt_hid.c, bt_btc.c, link.c and
-   settings.c need ESP-IDF and are build-checked only) and static review are the rest. Not verified:
+   Build, host tests (the ported Unity cases of parser, CRC, report logic, SPI image, config rules, send pacing and
+   back-off and alignment, STATS, stuck-link watchdog and INFO packing, the stored output of the C modules, and the
+   simulation of the whole bridge core, all in `procon-fw-core` / `procon-protocol`; the ESP-IDF glue in
+   `firmware/src` is build-checked only) and static review are the rest. Not verified:
    input accuracy and gyro in a game, long play, sleep and wake, the Switch leaving sniff (cause 2 in
    "Connected but nothing works") with the default active link.
 2. **Switch 2 compatibility is shown for pairing, handshake, streaming and reconnection.** It was
@@ -590,7 +855,7 @@ Most of these are the things a hardware session must check.
      `hci 0x0C39 status 0x00: 01 00 8B 9E` (one LAP, `9E8B00` = LIAC) and no PC scan found it.
      This firmware therefore uses *general* discoverable mode (one LAP, `33 8B 9E` = GIAC) and
      sets the 0x2000 bit in the CoD itself, which Bluedroid clears at every mode change
-     (`btm_inq.c`, `BTM_SetDiscoverability`): `enforce_cod()` in `bt_hid.c` compares the BTM CoD
+     (`btm_inq.c`, `BTM_SetDiscoverability`): the bridge core's `CodEnforcer` (`procon-fw-core` `bridge`) compares the BTM CoD
      every 200 ms, rewrites it, then cycles HCI Write Scan Enable (0, then the old value) because the
      controller copies the CoD into its inquiry responses only when scanning goes from off to on
      (measured: the PC read `0x000508` until the cycle was added, then `0x002508`). The LOG shows
@@ -613,7 +878,7 @@ Most of these are the things a hardware session must check.
    the Switch's integrated rotation stays right) and pauses 250 ms at the first sniff entry before
    streaming starts (the gyro of the next report covers the pause, up to 100 ms). If the link still
    drops after the handshake, change the gap at run time (CONFIG key 0x01, see "If the link
-   congests") or set `-DPROCON_CFG_MIN_GAP_MS=30` as the new default. Watch the `acl disconnected,
+   congests") or set `PROCON_CFG_MIN_GAP_MS=30` (build environment) as the new default. Watch the `acl disconnected,
    reason 0x..` log lines. A gap of 4 ms gives about 190 a second on average but 0.5 refusals a second.
 4. **Sniff mode.** Bluedroid's HID device power-management table requests sniff on its own after
    each report; the Switch 2 requires it at link set-up and tolerates its removal afterwards (see
@@ -649,32 +914,27 @@ Most of these are the things a hardware session must check.
     whatever range the Switch asks for. Nonzero origins would show up as constant gyro drift
     (the earlier captured values gave 1.75-2.5 deg/s), hence zero.
 
-## Source layout
+## Where the logic lives (the C firmware's modules)
 
-```
-src/protocol.h      constants of PROTOCOL.md
-src/config.h        tunables and defaults of the run-time settings
-src/crc8.[ch]       CRC-8 (poly 0x07)                           } pure C,
-src/frame_parser.*  resyncing parser + frame encoder             } host-tested
-src/spi_image.*     virtual SPI flash                            }
-src/pro_report.*    0x30/0x21 reports, gyro scaling, subcommands }
-src/rt_config.*     CONFIG keys: defaults, ranges, validation    }
-src/pace.*          send timing: gap, keep-alive, ticks, holds,  }
-                    congestion back-off, arrival alignment       }
-src/bridge_stats.*  STATS counters + packing, send-call queue    }
-src/link_watch.*    stuck-link watchdog stages                   }
-src/info.*          INFO frame payload (protocol revision 2)     }
-src/settings.*      run-time settings: atomics + NVS
-src/link.*          UART0 driver, RX task, PONG, RUMBLE/STATUS/LOG/STATS/INFO TX
-src/bt_btc.*        Bluedroid internals: run in BTC task, BTA link policy, BTM scan state and power-mode records, HID/L2CAP flags, raw HCI commands, mutual-authentication flag of the ACL link (built with the bt component's private includes)
-src/debug_log.*     debug build only: esp_log trace as LOG frames
-sdkconfig.debug     extra settings of the `esp32debug` env (Bluedroid trace levels)
-src/bt_hid.c        Bluedroid HID device, pairing, reconnect, send task, watchdog
-src/main.c          startup
-test/               Unity tests, run with `pio test -e native`
-../tools/bt_inquiry.py   PC-side Bluetooth inquiry check (Windows, ctypes)
-../app/crates/bridge-core/examples/procon_input.rs   scripted INPUT source for hardware tests (no gamepad)
-```
+The C firmware (removed in 0.4.0; `git show d7ca66d:firmware/src/<file>`) kept its logic in these files. The
+Rust firmware has them in the host-tested crate [procon-fw-core](../app/crates/procon-fw-core) and in `procon-protocol`:
+
+| C file | Now |
+|---|---|
+| `protocol.h`, `crc8.[ch]`, `frame_parser.[ch]`, `info.[ch]` | `procon-protocol` (`esp_parser`, `info`, CRC) |
+| `config.h` | `procon-fw-core` `tunables.rs` |
+| `rt_config.[ch]`, `settings.[ch]` | `procon-fw-core` `rtcfg.rs`, `settings.rs`; NVS in `src/platform/espidf/nvs_store.rs` |
+| `spi_image.[ch]`, `pro_report.[ch]` | `procon-fw-core` `spi_image.rs`, `report.rs` |
+| `pace.[ch]` | `procon-fw-core` `pace.rs` |
+| `bridge_stats.[ch]`, `link_watch.[ch]` | `procon-fw-core` `stats.rs`, `watch.rs` |
+| `bt_hid.c` | `procon-fw-core` `bridge/` (decisions), `src/bt/bluedroid/` (the stack) |
+| `bt_btc.[ch]` | `components/procon_bt_shim/bt_shim.c` |
+| `link.[ch]`, `main.c` | `src/link.rs`, `src/main.rs` |
+| `debug_log.[ch]`, `sdkconfig.debug` | `src/debug_log.rs`, `components/procon_bt_shim/debug_hook.c`, `sdkconfig.debug` |
+| Unity tests in `test/` | `procon-fw-core` and `procon-protocol` tests, mapped in `procon-fw-core/UNITY_MAP.md`; the stored C output in `tests/golden/c_parity_*.json` |
+
+Tools: `../tools/bt_inquiry.py` (PC-side Bluetooth inquiry check, Windows, ctypes) and
+`../app/crates/bridge-core/examples/procon_input.rs` (scripted INPUT source for hardware tests, no gamepad).
 
 ## References and licenses
 

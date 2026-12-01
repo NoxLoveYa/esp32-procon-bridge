@@ -1,5 +1,5 @@
 //! Per-second counters behind the STATS frame (PROTOCOL.md 0x23), and the queue that pairs each 0x30
-//! send call with its send-complete event. Port of `firmware/src/bridge_stats.c` (docs/V2-DESIGN.md
+//! send call with its send-complete event. Port of the C firmware's `bridge_stats.c` (docs/V2-DESIGN.md
 //! F18, F40). No locking here: the caller serialises access.
 //!
 //! The 26-byte payload itself is packed by [`procon_protocol::Stats::to_bytes`], the one definition
@@ -213,7 +213,7 @@ impl TxQueue {
 #[cfg(test)]
 #[allow(clippy::indexing_slicing)]
 mod tests {
-    //! The 13 cases of `firmware/test/test_stats/test_stats.c`, same names without the `test_`
+    //! The 13 cases of the C firmware's `test_stats.c`, same names without the `test_`
     //! prefix, same inputs, same asserted values. The three that went through `frame_parser` use
     //! `procon_protocol::{encode_frame, EspParser}`.
 

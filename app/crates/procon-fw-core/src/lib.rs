@@ -1,9 +1,10 @@
 //! Firmware rules of the ESP32 Switch Pro Controller bridge (docs/V2-DESIGN.md D5, section 3).
 //!
-//! `no_std`, no allocation, no `unsafe`. Everything here is a port of a pure C module of
-//! `firmware/src` (the C stays until the Rust firmware passes its hardware parity checklist) and is
-//! host-tested: the 119 Unity cases of this part are ported 1:1 (`UNITY_MAP.md`), and the feature
-//! `c-parity` runs the C modules against these.
+//! `no_std`, no allocation, no `unsafe`. Everything here is a port of a pure module of the C
+//! firmware (removed in 0.4.0; the last commit that has it is `d7ca66d`, for example
+//! `git show d7ca66d:firmware/src/pace.c`) and is host-tested: the Unity cases of the C suites are
+//! ported 1:1 (`UNITY_MAP.md`, `tests/unity_tests.txt`), and `tests/c_frozen.rs` replays the stored
+//! output of the C modules (`tests/golden/c_parity_*.json`) against these.
 //!
 //! | Module | C source | What |
 //! |---|---|---|

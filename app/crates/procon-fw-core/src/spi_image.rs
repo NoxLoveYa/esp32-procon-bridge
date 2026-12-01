@@ -1,5 +1,5 @@
 //! Virtual SPI flash of a Pro Controller, as served to subcommand 0x10 (SPI flash read). Port of
-//! `firmware/src/spi_image.c`. Layout follows dekuNukem/Nintendo_Switch_Reverse_Engineering
+//! the C firmware's `spi_image.c`. Layout follows dekuNukem/Nintendo_Switch_Reverse_Engineering
 //! `spi_flash_notes.md`. The C code keeps the image in globals; here it is a value ([`SpiImage`]).
 
 use crate::identity::{
@@ -162,7 +162,7 @@ impl SpiImage {
 
 #[cfg(test)]
 mod tests {
-    //! The `test_spi_*` cases of `firmware/test/test_pro_report/test_pro_report.c` that read the image
+    //! The `test_spi_*` cases of the C firmware's `test_pro_report.c` that read the image
     //! directly (the ones that go through subcommand 0x10 are in `report::tests`).
 
     use super::*;

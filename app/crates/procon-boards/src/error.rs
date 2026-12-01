@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-/// The validation rules of `docs/V2-DESIGN.md` section 5.3 (numbers 1 to 10), plus file access.
+/// The validation rules of `docs/V2-DESIGN.md` section 5.3 (numbers 1 to 9; the former rule 10, "the C firmware's `partitions.csv` is the board's", ended with the C firmware), plus file access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Rule {
     /// A file could not be read or is missing (no rule number).
@@ -25,8 +25,6 @@ pub enum Rule {
     Firmware,
     /// 9: the status LED and the boot button are usable GPIOs.
     Pins,
-    /// 10: while the C firmware exists, its `partitions.csv` is the board's.
-    CsvMirror,
 }
 
 impl Rule {
@@ -43,7 +41,6 @@ impl Rule {
             Rule::Link => 7,
             Rule::Firmware => 8,
             Rule::Pins => 9,
-            Rule::CsvMirror => 10,
         }
     }
 
@@ -60,7 +57,6 @@ impl Rule {
             Rule::Link => "link",
             Rule::Firmware => "firmware",
             Rule::Pins => "pins",
-            Rule::CsvMirror => "csv-mirror",
         }
     }
 }

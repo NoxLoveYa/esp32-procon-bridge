@@ -13,7 +13,7 @@ import re
 import sys
 from urllib.parse import unquote
 
-SKIP_DIRS = {".git", ".pio", "node_modules", "target", "dist", ".venv", "venv", "managed_components", "gen"}
+SKIP_DIRS = {".git", "node_modules", "target", "dist", ".venv", "venv", "managed_components", "gen"}
 LINK = re.compile(r"(?<!\!)\[(?:[^\]\\]|\\.)*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)|!\[(?:[^\]\\]|\\.)*\]\(\s*<?([^)\s>]+)>?")
 REF_DEF = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s+.*)?$")
 HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")

@@ -1,4 +1,4 @@
-//! Build-time tunables: the values of `firmware/src/config.h` and the `#define`s at the top of
+//! Build-time tunables: the values of the C firmware's `config.h` and the `#define`s at the top of
 //! `bt_hid.c` (docs/V2-DESIGN.md F08, Appendix A).
 //!
 //! One table drives everything ([`Tunables`], [`DEFS`], [`Tunables::get`], [`Tunables::set`]), so a

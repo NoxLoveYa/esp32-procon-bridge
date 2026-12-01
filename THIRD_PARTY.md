@@ -28,24 +28,17 @@ Repository URLs and licenses were checked against the GitHub API on 2026-11-30.
 
 ## Dependencies
 
-Not vendored. Installed at build or run time.
+Not vendored. Installed at build or run time. All of them are compatible with using them from a GPL-3.0 project.
+The scripts in `tools/` use the Python standard library only. (The C firmware of 0.3.0 and before, removed in 0.4.0,
+was built with PlatformIO, Apache-2.0, and tested with Unity, MIT; neither is used any more.)
 
-| Dependency | License | Used by |
-|---|---|---|
-| [ESP-IDF](https://github.com/espressif/esp-idf) 5.5 (via PlatformIO `espressif32@6.13.0`) | Apache-2.0 | Firmware framework, including the Bluedroid Bluetooth stack |
-| [PlatformIO](https://platformio.org/) | Apache-2.0 | Firmware build and test tool |
-| [Unity](https://github.com/ThrowTheSwitch/Unity) | MIT | Firmware host unit tests (fetched by PlatformIO) |
-
-All of these are compatible with using them from a GPL-3.0 project. The scripts in `tools/` use the Python
-standard library only.
-
-The firmware, in C and in Rust, links Espressif's closed-source Bluetooth controller library
+The firmware links Espressif's closed-source Bluetooth controller library
 (`libbtdm_app.a`, part of the ESP-IDF distribution and licensed by Espressif for use on its chips). It is not
 vendored here: the build fetches it with ESP-IDF.
 
-### Rust firmware (`firmware-rs/`)
+### Firmware (`firmware/`)
 
-Not vendored: the build fetches them, and `firmware-rs/Cargo.lock` pins the crates. Versions are the ones of
+Not vendored: the build fetches them, and `firmware/Cargo.lock` pins the crates. Versions are the ones of
 `docs/V2-DESIGN.md` section 3.5; licenses are the ones the packages declare (read on 2026-12-01). The firmware's
 own license is GPL-3.0-only. The lock file holds 152 packages for the firmware and its build script, 4 of them this
 project's own crates; the others are MIT, Apache-2.0, Zlib, ISC, BSD-3-Clause or Unlicense, mostly as
@@ -53,13 +46,13 @@ project's own crates; the others are MIT, Apache-2.0, Zlib, ISC, BSD-3-Clause or
 
 | Dependency | License | Used by |
 |---|---|---|
-| [ESP-IDF](https://github.com/espressif/esp-idf) v5.5.3 (cloned by esp-idf-sys; the same release as the C firmware's PlatformIO build) | Apache-2.0 | Firmware framework, including the Bluedroid Bluetooth stack that `components/procon_bt_shim` is compiled against |
+| [ESP-IDF](https://github.com/espressif/esp-idf) v5.5.3 (cloned by esp-idf-sys; the same release the C firmware shipped on) | Apache-2.0 | Firmware framework, including the Bluedroid Bluetooth stack that `components/procon_bt_shim` is compiled against |
 | [esp-idf-sys](https://github.com/esp-rs/esp-idf-sys) 0.39.0, [esp-idf-hal](https://github.com/esp-rs/esp-idf-hal) 0.48.0, [esp-idf-svc](https://github.com/esp-rs/esp-idf-svc) 0.54.2 | MIT OR Apache-2.0 | Raw IDF bindings and the IDF build, UART and threads, NVS |
 | [embuild](https://github.com/esp-rs/embuild) 0.33.7 | MIT OR Apache-2.0 | `build.rs`: links the IDF build |
 | [ldproxy](https://github.com/esp-rs/embuild) 0.3.5 | MIT OR Apache-2.0 | Linker proxy of the esp-idf-sys builds |
 | [espup](https://github.com/esp-rs/espup) 0.19.0 and the esp Rust toolchain 1.100.0.0 ([esp-rs/rust-build](https://github.com/esp-rs/rust-build)) | MIT OR Apache-2.0 (espup); Rust and its LLVM fork under their own licenses (MIT OR Apache-2.0, Apache-2.0 with LLVM exceptions) | Xtensa `rustc` and its installer: build tools, not linked into the image |
 | Xtensa GCC `xtensa-esp-elf` 14.2.0 (installed by esp-idf-sys) | GPL-3.0-or-later with the GCC runtime library exception | Cross compiler of the IDF's C code: a build tool |
-| [critical-section](https://crates.io/crates/critical-section) 1.2 (implemented in `firmware-rs/src/platform/espidf/critical.rs`) | MIT OR Apache-2.0 | Critical sections |
+| [critical-section](https://crates.io/crates/critical-section) 1.2 (implemented in `firmware/src/platform/espidf/critical.rs`) | MIT OR Apache-2.0 | Critical sections |
 
 ### Desktop app (`app/`)
 
@@ -83,7 +76,6 @@ Rust, direct dependencies (the lock file holds 490 third-party crates in total):
 | [critical-section](https://crates.io/crates/critical-section) 1.2 | MIT OR Apache-2.0 | `procon-fw-core`: the critical sections of the bridge state |
 | tracing, tracing-subscriber, tracing-appender | MIT | Logging |
 | proptest (tests only) | MIT OR Apache-2.0 | Decoder robustness tests |
-| [cc](https://crates.io/crates/cc) (optional, dev only: the `c-parity` tests of `procon-fw-core`) | MIT OR Apache-2.0 | Compiles the C firmware's pure modules for the differential tests |
 
 npm, direct dependencies:
 

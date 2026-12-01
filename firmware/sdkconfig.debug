@@ -1,6 +1,8 @@
-# Extra settings of the debug build (env esp32debug, applied on top of sdkconfig.defaults).
-# Turns the Bluedroid trace on for the layers of a Classic HID connection; src/debug_log.c routes
-# the output into LOG frames. The normal build (env esp32dev) does not read this file.
+# Extra settings of the debug build (`--features debug-log --config .cargo/debug-log.toml`, applied on top of
+# sdkconfig.defaults). Same content as the C firmware's sdkconfig.debug (`git show d7ca66d:firmware/sdkconfig.debug`), plus CONFIG_PROCON_DEBUG_LOG
+# (components/procon_bt_shim/Kconfig), which compiles the shim's esp_log hook in. The normal build does
+# not read this file.
+CONFIG_PROCON_DEBUG_LOG=y
 CONFIG_BT_STACK_NO_LOG=n
 
 CONFIG_BT_LOG_HCI_TRACE_LEVEL_DEBUG=y
@@ -14,11 +16,14 @@ CONFIG_BT_LOG_BTIF_TRACE_LEVEL_DEBUG=y
 CONFIG_BT_LOG_BTC_TRACE_LEVEL_DEBUG=y
 CONFIG_BT_LOG_OSI_TRACE_LEVEL_WARNING=y
 
-# The trace runs in the BTC / BTU tasks: more stack for the vprintf hook.
-CONFIG_BT_BTC_TASK_STACK_SIZE=6144
+# The trace runs in the BTC / BTU tasks: more stack for the vprintf hook. The C debug build adds 2048 to its
+# normal BTC stack (4096 -> 6144). The Rust normal build is already at 6144 (Rust formatting in the BTC
+# callbacks), so the same 2048 on top gives 8192; the C debug value is not enough here.
+CONFIG_BT_BTC_TASK_STACK_SIZE=8192
 CONFIG_BT_BTU_TASK_STACK_SIZE=6144
 
-# The stack prints its trace through esp_log at DEBUG: the compile-time maximum must allow it; debug_log.c raises the BT_* tags to DEBUG at run time.
+# The stack prints its trace through esp_log at DEBUG: the compile-time maximum must allow it; the debug
+# log module raises the BT_* tags to DEBUG at run time.
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 CONFIG_LOG_MAXIMUM_EQUALS_DEFAULT=n
 CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y

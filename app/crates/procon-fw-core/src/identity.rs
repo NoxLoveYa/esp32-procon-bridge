@@ -1,6 +1,6 @@
 //! What the controller says it is (docs/V2-DESIGN.md F30, F31, F45): the HID report descriptor, the
 //! SDP strings, the device identity constants and the BD address policy. Ports the constants of
-//! `firmware/src/config.h`, the descriptor and strings at the top of `bt_hid.c`, and
+//! the C firmware's `config.h`, the descriptor and strings at the top of `bt_hid.c`, and
 //! `load_or_create_bd_addr` / the base-MAC rule of `bt_hid_start`.
 
 /// Bluetooth device name.

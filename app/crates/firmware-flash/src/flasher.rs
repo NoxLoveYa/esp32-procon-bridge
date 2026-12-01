@@ -24,8 +24,7 @@ use crate::progress::{FlashProgress, ProgressMapper, Stage, MIN_UPDATE_INTERVAL}
 
 /// The ROM loader always starts at this speed.
 const CONNECT_BAUD: u32 = 115_200;
-/// Speed after the stub is running (`flash.baud` of the boards, `upload_speed` of
-/// `firmware/platformio.ini`).
+/// Speed after the stub is running (`flash.baud` of the boards).
 pub const FLASH_BAUD: u32 = 460_800;
 /// Serial timeout while connecting.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);

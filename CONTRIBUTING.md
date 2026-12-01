@@ -11,9 +11,8 @@ licensed under the [GPL-3.0](LICENSE), like the rest of the project.
 
 ```
 app/        Procon Bridge desktop app (Tauri 2, Rust crates + React front-end), tests next to the code
-firmware/   ESP-IDF firmware in C (PlatformIO), host tests in firmware/test. The shipped firmware
-firmware-rs/ The experimental Rust firmware (ESP-IDF, esp toolchain); its logic is app/crates/procon-fw-core.
-            Not shipped: the C firmware stays the release until the hardware parity run passes
+firmware/   ESP-IDF firmware in Rust (esp toolchain) plus a small C shim for Bluedroid; its logic, and
+            the host tests, are app/crates/procon-fw-core. The shipped firmware
 boards/     One board.toml per supported board (docs/BOARDS.md)
 docs/       PROTOCOL.md (serial contract), LATENCY.md (hardware test plan), ARCHITECTURE.md,
             APP-DESIGN.md (app design), CONTROLLERS.md (controllers, button map, gyro, rumble),
@@ -24,7 +23,7 @@ tools/      Small Python scripts (Bluetooth inquiry check, markdown link check; 
 
 Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) first: it says where to change what. To add a board see
 [docs/BOARDS.md](docs/BOARDS.md), to support another controller see [docs/CONTROLLERS.md](docs/CONTROLLERS.md), and
-for the experimental Rust firmware see [firmware-rs/README.md](firmware-rs/README.md).
+for the firmware see [firmware/README.md](firmware/README.md).
 
 ## Dev setup
 
@@ -42,9 +41,9 @@ cargo test --workspace
 npm run dev                                           # http://localhost:1422/?mock: the UI on a fake backend
 ```
 
-No hardware is needed for any of it. The Rust crates `procon-protocol`, `bridge-core` and `firmware-flash` build
+No hardware is needed for any of it. The Rust crates `procon-protocol`, `procon-fw-core`, `bridge-core` and `firmware-flash` build
 and test on Linux too (`libudev-dev` and `pkg-config` are needed there); `src-tauri` only builds on Windows.
-Embedding the firmware in a local build is optional: `cargo run -p firmware-flash --example stage -- --pio ..\firmware\.pio\build\esp32dev` (from `app/`).
+Embedding the firmware in a local build is optional: build it as below, then `cargo run -p firmware-flash --example stage -- --from ..\firmware\out` (from `app/`).
 
 **Frozen fixtures.** The JSON files under `app/crates/*/tests/golden/` were generated from the Python reference
 bridge (commit `8950b84`), which no longer exists, so they are the only record of a second implementation. They are
@@ -58,29 +57,42 @@ The app version is in five files; change it only with `node scripts/version.mjs 
 
 ### Firmware (`firmware/`)
 
+The firmware rules (settings, report building, pacing, the whole state machine) are a plain Rust crate, so they
+build and test on the host with the stable toolchain, from `app/`, no hardware and no ESP toolchain:
+
 ```
-pip install platformio
+cargo test --locked -p procon-protocol -p procon-fw-core
+```
+
+The ESP-IDF build needs the esp toolchain (about 3 GB of downloads the first time; Linux, macOS, WSL, or Windows
+with a short `CARGO_TARGET_DIR`). Install it as described in [firmware/README.md](firmware/README.md), then:
+
+```
 cd firmware
-pio test -e native      # host unit tests; needs gcc on PATH
-pio run -e esp32dev     # full firmware build (first run downloads about 1 GB of toolchain)
-pio run -t upload       # flash a connected ESP32
+cargo build --release                                  # normal firmware, board esp32-devkit
+cargo clippy --release -- -D warnings && cargo fmt --check
+bash scripts/images.sh -- --locked                     # the three flash images, with their checks
+cargo build --release --features debug-log --config .cargo/debug-log.toml    # debug build (Bluedroid trace)
 ```
 
-`pio device monitor` is not usable: UART0 carries the binary bridge protocol and logs travel as
-`LOG` frames that the PC app prints. See [firmware/README.md](firmware/README.md).
+Flash with the app's *Flash from file* or its `flash_cli` example (see the README); there is no serial monitor: UART0
+carries the binary bridge protocol and logs travel as `LOG` frames that the PC app prints.
 
-Do not commit `.pio/` or the generated `firmware/sdkconfig.esp32dev`; change settings in
-`firmware/sdkconfig.defaults` instead (delete the generated file to regenerate it).
+Do not commit `firmware/target*`, `firmware/out`, `firmware/sdkconfig` or `firmware/.embuild`; change settings in
+`firmware/sdkconfig.defaults` instead (keep its header comment true). `unsafe` stays in
+`firmware/src/platform/espidf/` and `firmware/src/bt/bluedroid/ffi.rs`; project logic goes in `procon-fw-core`, and
+the C shim (`firmware/components/procon_bt_shim`) has no logic.
 
 ## Before you open a pull request
 
 - If you touched `app/`: `npm run typecheck`, `npm test`, `cargo fmt --all --check`,
   `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass (from `app/`, after
   `npm run build`), and no golden fixture is edited (`golden_frozen` passes).
-- `cd firmware && pio test -e native` passes, and `pio run -e esp32dev` builds if you touched firmware
-  code that is not host-tested (`bt_hid.c`, `bt_btc.c`, `link.c`, `settings.c`).
+- If you touched the firmware rules: `cargo test --locked -p procon-protocol -p procon-fw-core` passes (from `app/`;
+  the frozen `c_frozen` and `golden_frozen` tests included), and `cd firmware && cargo build --release` (with
+  `cargo clippy --release -- -D warnings`) works if you touched `firmware/` itself, which is not host-tested.
 - New logic with a branch, a loop, parsing or timing has a test, in the style of the existing ones
-  (Unity for the pure-C modules, `#[test]` and the fakes of `bridge-core::testkit` for the Rust crates,
+  (`#[test]` and the fakes of `procon-fw-core::testkit` / `bridge-core::testkit` for the Rust crates,
   `*.test.ts` run by `npm test` for the front-end).
 - Markdown links still resolve: `python -I tools/check_md_links.py`.
 - Docs are updated: behaviour changes go in the matching README, and if you changed a number that is
@@ -93,8 +105,9 @@ CI runs the same checks on every pull request (`.github/workflows/ci.yml`).
 
 [docs/PROTOCOL.md](docs/PROTOCOL.md) is the contract between the firmware and the PC side, and no side may
 change it alone. **A pull request that changes `docs/PROTOCOL.md` must update every implementation in the same
-PR**: the firmware (`firmware/src/protocol.h`, `frame_parser.c`, the handler) and the app
-(`app/crates/procon-protocol` and what uses it), plus tests on both sides. The frozen golden fixtures stay as
+PR**: the firmware (`app/crates/procon-protocol`, which both sides share, and `app/crates/procon-fw-core` and
+`firmware/src` for what handles the frame) and the app (`app/crates/bridge-core` and what uses it), plus tests on both
+sides. The frozen golden fixtures stay as
 they are; a changed frame gets a new fixture. Mention the change and its effect on
 older firmware or PC app versions in the PR description and in [CHANGELOG.md](CHANGELOG.md). If a
 frame length changes (as STATS did from 24 to 26 bytes), the old side should ignore it with one
@@ -107,10 +120,12 @@ clear message, not crash.
   (`bridge-input`, `bridge-rx`) stays free of allocation, locks shared with the UI, logging and sleeps
   (`docs/APP-DESIGN.md` section 4.3); the numbers the golden fixtures pin keep their rounding (`round_ties_even`,
   `rem_euclid`); no Tauri types in `bridge-core`. The front-end keeps pure helpers in `src/ui/*.ts` with tests.
-- **C:** match `firmware/src` (4-space indent, `-Wall` clean; the `native` tests build with `-Wextra`),
-  pure logic in modules that build under `native` (`pace.c`, `pro_report.c` and friends) so it can be
-  tested on the host. Code that talks to ESP-IDF stays in `bt_hid.c`, `bt_btc.c`, `link.c`,
-  `settings.c`, `main.c`.
+- **Firmware:** Rust, `cargo fmt` and clippy clean. Pure logic goes in `app/crates/procon-fw-core` (`no_std`, no
+  allocation, no `unsafe`), so it can be tested on the host; code that talks to ESP-IDF stays in `firmware/src`
+  (`unsafe` only in `platform/espidf/` and `bt/bluedroid/ffi.rs`). The hot tasks (`link_rx`, `bt_send`, the Bluedroid
+  callbacks) do not allocate, format per report or lock across a stack call (`docs/V2-DESIGN.md` 3.7). The C shim
+  (`firmware/components/procon_bt_shim`, `-Wall -Werror`, 4-space indent) holds only what reads Bluedroid's private
+  structs.
 - **Docs:** plain, concrete, say what was measured and what was not. State units.
 - **Commits:** short imperative subject line; [Conventional Commits](https://www.conventionalcommits.org/)
   are welcome but not required.

@@ -1,0 +1,63 @@
+[package]
+name = "procon-firmware"
+version = "0.4.0"            # firmware version; INFO and the boot LOG use it
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+description = "ESP32 Switch Pro Controller emulator, Rust on ESP-IDF v5.5.3 (docs/V2-DESIGN.md part A)."
+build = "build.rs"
+
+[features]
+default = []
+# Debug build: the esp_log / Bluedroid trace goes to the PC as LOG frames (shim debug hook), plus the debug
+# commands 0x70..0x77. Not a board feature: it is built with `--config .cargo/debug-log.toml`, which switches
+# the sdkconfig layer too (build.rs checks both).
+debug-log = ["procon-fw-core/debug-cmds"]
+
+[dependencies]
+procon-fw-core = { path = "../app/crates/procon-fw-core" }
+procon-protocol = { path = "../app/crates/procon-protocol", default-features = false }
+esp-idf-sys = { version = "=0.39.0", features = ["binstart"] }
+esp-idf-hal = { version = "=0.48.0" }
+critical-section = "1.2"
+# NVS (esp_idf_svc::nvs) has no cargo feature of its own: `std` brings `alloc`, which enables the module.
+esp-idf-svc = { version = "=0.54.2", default-features = false, features = ["std"] }
+
+[build-dependencies]
+embuild = { version = "=0.33.7", features = ["espidf"] }
+procon-boards = { path = "../app/crates/procon-boards" }
+procon-fw-core = { path = "../app/crates/procon-fw-core" }
+
+# The shim: one C component that reads Bluedroid's private structs (design 3.3). esp-idf-sys builds it with the
+# IDF and generates Rust bindings of its header into `esp_idf_sys::shim`.
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["components/procon_bt_shim"]
+bindings_header = "components/procon_bt_shim/include/procon_bt_shim.h"
+bindings_module = "shim"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+
+# The IDF's C code (Bluedroid, FreeRTOS, drivers) is compiled by esp-idf-sys with the optimisation it derives
+# from the cargo opt-level and debug setting of ITS package (build/native/cargo_driver.rs,
+# `generate_sdkconfig_defaults`): "s" gives CONFIG_COMPILER_OPTIMIZATION_SIZE (-Os), "1" gives
+# CONFIG_COMPILER_OPTIMIZATION_DEFAULT = DEBUG (-Og). The C firmware builds the IDF at -Og (the IDF default),
+# and Bluedroid's timing and stack use were measured on that build, so the Rust build matches it: only the
+# esp-idf-sys package changes; this crate and procon-fw-core stay "s". (CI used to compare the resulting
+# sdkconfig with the C firmware's; the C firmware is gone, `CONFIG_COMPILER_OPTIMIZATION_DEBUG=y` stays the value.)
+[profile.release.package.esp-idf-sys]
+opt-level = 1
+
+[profile.dev]
+opt-level = "s"              # never flashed for tests; kept small anyway
+
+# The `unsafe` code is in platform/espidf/* and bt/bluedroid/ffi.rs only: they allow it, nothing else may.
+[lints.rust]
+unsafe_code = "deny"
+
+# Own workspace and lock file: the app workspace (app/) does not know this crate.
+[workspace]

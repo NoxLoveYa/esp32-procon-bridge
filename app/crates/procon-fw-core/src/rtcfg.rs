@@ -1,5 +1,5 @@
 //! Run-time settings of PROTOCOL.md 0x13 CONFIG: defaults, ranges, validation. Port of
-//! `firmware/src/rt_config.c`. Storage (atomics, NVS) is in [`crate::settings`].
+//! the C firmware's `rt_config.c`. Storage (atomics, NVS) is in [`crate::settings`].
 
 use procon_protocol::{CFG_GAP, CFG_GYRO, CFG_MODE, CFG_RESET, CFG_SNIFF};
 
@@ -121,7 +121,7 @@ impl Default for RtCfg {
 
 #[cfg(test)]
 mod tests {
-    //! The 9 cases of `firmware/test/test_rt_config/test_rt_config.c`, same names without the
+    //! The 9 cases of the C firmware's `test_rt_config.c`, same names without the
     //! `test_` prefix, same inputs, same asserted values.
 
     use super::*;

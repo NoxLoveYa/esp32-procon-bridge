@@ -1,6 +1,6 @@
 # `bridge`: the firmware state machine
 
-The decisions of `firmware/src/bt_hid.c` as a platform-independent core (docs/V2-DESIGN.md D5, D8, 5.8, WP12).
+The decisions of the C firmware's `bt_hid.c` as a platform-independent core (docs/V2-DESIGN.md D5, D8, 5.8, WP12).
 Same tasks' worth of logic, same times, same LOG texts, no thread, no timer, no clock, no Bluetooth call of its
 own: the platform (WP13: Bluedroid and ESP-IDF; here: `testkit`) implements the [`hal`](../hal.rs) traits and
 calls the methods below from its tasks. Read the module docs in [`mod.rs`](mod.rs) first.

@@ -1,5 +1,5 @@
 //! The live settings and their persistence policy (docs/V2-DESIGN.md F79). Port of
-//! `firmware/src/settings.c`; the ranges are [`crate::rtcfg`].
+//! the C firmware's `settings.c`; the ranges are [`crate::rtcfg`].
 //!
 //! - The four values are atomics, so the send task reads them without a lock while the UART task
 //!   changes them (`Relaxed`, as C).

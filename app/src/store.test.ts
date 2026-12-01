@@ -681,7 +681,7 @@ assert.equal(useLatency.getState().seconds.length, 0);
 assert.deepEqual(await api.getLatencySummary(), ["no samples yet"]);
 mock.advance(3000);
 assert.match((await api.getLatencySummary())[0], /^summary over 3 s$/);
-await api.pickFirmware().then((p) => assert.match(p!, /esp32dev$/));
+await api.pickFirmware().then((p) => assert.match(p!, /esp32-devkit$/));
 await assert.rejects(
   api.setSettings({ ...state().settings!, mapping: { ...state().settings!.mapping, deadzone: 0.9 } }),
   /deadzone/i,
