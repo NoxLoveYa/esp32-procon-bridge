@@ -4,8 +4,8 @@ How a release of the desktop app ([`app/`](../app/README.md)) is built and publi
 is still unrecorded. Back to the [project README](../README.md). The design behind it is
 [APP-DESIGN.md](APP-DESIGN.md) section 2.4 and work package WP9.
 
-> Status: no release of the app has been cut yet. The first one is `v0.3.0`. The record at the end of this file
-> holds only what a build and a run showed (one local hardware run so far); nothing in it is filled in from memory.
+> Status: the first release is `v0.4.0`. Its draft was built by CI on 2026-12-01 and is not published yet. The record
+> at the end of this file holds only what a build and a run showed; nothing in it is filled in from memory.
 
 ## What a release holds
 
@@ -161,10 +161,35 @@ installer's behaviour does not change.
 
 ## Record of builds and tests
 
-No release has been built yet. For each release record: the commit, the tag, the files with size and
+For each release record: the commit, the tag, the files with size and
 SHA-256, what was run (CI run link, local build, installer on a clean user account), and what was **not** run. The
 hardware checklist of [APP-DESIGN.md](APP-DESIGN.md) section 12.3 and the latency comparison with the Python bridge
 (work package WP10) are recorded in this file and in [LATENCY.md](LATENCY.md).
+
+### v0.4.0, draft release, 2026-12-01 (built by CI, not published)
+
+- Commits: `f24bf63` `chore(release): 0.4.0`, then `96ce991` `fix(release): update firmware lock for 0.4.0` (the
+  firmware lock now names the path crates at 0.4.0; `ci.yml` run 46698660283 failed on `--locked` before it).
+- Tag: `v0.4.0`, annotated (tag object `97b9514`), on `96ce991`.
+- CI on `96ce991`: [run 46699761136](https://github.com/NoxLoveYa/esp32-procon-bridge/actions/runs/46699761136),
+  all 9 jobs passed.
+- Release: [run 46702052600](https://github.com/NoxLoveYa/esp32-procon-bridge/actions/runs/46702052600), all 4 jobs
+  passed (`boards (validate, matrix)`, `firmware build (esp32-devkit)`, `app build (windows)`, `draft GitHub release`).
+- Draft: [v0.4.0](https://github.com/NoxLoveYa/esp32-procon-bridge/releases/tag/untagged-bc4718dff18eb1d73376),
+  `isDraft` true. Files, with the SHA-256 the release reports:
+
+  | File | Bytes | SHA-256 |
+  |---|---|---|
+  | `Procon-Bridge_0.4.0_x64-setup.exe` | 3835861 | `065d4efa3bcf5b017c6a5c776dab9bc51bf1a4e2308f1d05be9fcef5c2f112c9` |
+  | `Procon-Bridge-0.4.0-portable.zip` | 5107348 | `a49e3623d63f528aefced07e9acc6f2acce821e22ab29c1f369a9e1c8fcc8bd2` |
+  | `Procon-Bridge-firmware-0.4.0.zip` | 541940 | `e0ccb5e4accc1d1930f2fb314b0128d2d2e202839b5fa3bc1b676d7345a47788` |
+  | `SHA256SUMS.txt` | 298 | `7fb6731aebb9f37c7e81ad793e4829514cb3a5457cbdbab83fa77eb7ab6eb9e2` |
+
+- Firmware manifest (checked after download): schema 2, `impl` `rust`, `version` `0.4.0`, `git` `96ce991`, protocol 2,
+  board `esp32-devkit` (4MB): `bootloader.bin` at 4096 (18320 bytes), `partitions.bin` at 32768 (3072 bytes),
+  `firmware.bin` at 65536 (821104 bytes).
+- Not run: the installer on a clean user account, the release exe on the hardware, the release notes (step 6 above
+  is still to do). The release is still a draft.
 
 ### Hardware run on the dev PC, 2026-12-01 (local build, not a release)
 
