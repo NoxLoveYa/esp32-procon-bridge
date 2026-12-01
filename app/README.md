@@ -37,8 +37,8 @@ bridge keeps running; quit from the tray icon.
 
 ## Touchpad mode
 
-On a DualSense or DualShock 4 the touchpad can drive a stick (the SCUF Omega receiver's touch layout is a best guess
-until it is checked on the real pad). **Settings → Touchpad** has two modes:
+On a DualSense or DualShock 4 the touchpad can drive a stick (the SCUF Omega receiver puts its touch block one byte
+earlier than a DualSense, report byte 32; checked on the real pad, see [`../docs/PARITY.md`](../docs/PARITY.md)). **Settings → Touchpad** has two modes:
 
 - **Capture button** (default): pressing the touchpad is the Switch's Capture button, as before, and nothing else is read from the pad.
 - **Joystick**: a finger sliding on the touchpad moves the left or right stick of the Switch by its *speed* (relative

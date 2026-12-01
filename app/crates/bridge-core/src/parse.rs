@@ -103,9 +103,10 @@ impl TouchLayout {
 /// [`KNOWN_DEVICES`] (a test checks it).
 pub const TOUCH_QUIRKS: &[((u16, u16), TouchLayout, bool)] = &[
     // Scuf Omega receiver, PS5 mode. Third-party analysis of the PID 3A27 PS mode puts the touch block
-    // one byte early; an idle 3A29 report decodes in range only at +31 (inactive point 0: id 2, x 907,
-    // y 376; point 1 all ones). Not verified with a finger on the pad yet (design H21).
-    ((0x1B1C, 0x3A29), TouchLayout::DualSenseEarly, false),
+    // one byte early. Verified on the real receiver (design H21, WP15, 2026-12-01): 75 s of one finger,
+    // two fingers and clicks; at report byte 32 (common +31) all 8044 active points are in range
+    // (x 0..1919, y 0..1079), at the standard byte 33 15509 of 20287 are not.
+    ((0x1B1C, 0x3A29), TouchLayout::DualSenseEarly, true),
 ];
 
 /// What the app knows about one device: how to parse it and where its touch block is.
@@ -1092,8 +1093,8 @@ mod tests {
         assert_eq!(omega.format, Format::DualSense);
         assert_eq!(omega.touch, TouchLayout::DualSenseEarly);
         assert!(
-            !omega.touch_verified,
-            "not seen with a finger on the pad yet"
+            omega.touch_verified,
+            "seen with fingers on the real pad (H21, WP15)"
         );
         let sony = device_info(0x054C, 0x0CE6).unwrap();
         assert_eq!(
