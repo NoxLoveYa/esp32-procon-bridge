@@ -27,7 +27,7 @@ pub const SCHEMA: u32 = 2;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FirmwareImpl {
-    /// The C firmware (PlatformIO).
+    /// The C firmware (up to 0.3.0; removed in 0.4.0, still named by old bundles and by INFO).
     C,
     /// The Rust firmware (ESP-IDF).
     Rust,

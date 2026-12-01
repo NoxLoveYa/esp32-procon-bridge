@@ -9,7 +9,7 @@
 //! ```
 //!
 //! `--dir` takes a staged bundle (`manifest.json` and one folder per board, written by the
-//! `stage` example), a build folder (`firmware/.pio/build/esp32dev`, a CI artifact) or a folder
+//! `stage` example), a build folder (`firmware/out/esp32-devkit`, a CI artifact) or a folder
 //! with a `<board>/` build folder; `--file` takes one merged image. `--board` names the board of
 //! the images (default `esp32-devkit`); `auto` reads the chip first and picks the board that
 //! fits. A normal flash keeps the pairing; `--erase-nvs` forgets the pairing and the settings.

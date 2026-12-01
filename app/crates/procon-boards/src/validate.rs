@@ -1,5 +1,5 @@
 //! Per-board validation: rules 1 to 7 and 9 of `docs/V2-DESIGN.md` 5.3 (the rules that need only
-//! the board folder). Rules 8 and 10 and id uniqueness need the whole repository and live in
+//! the board folder). Rule 8 and id uniqueness need the whole repository and live in
 //! [`crate::registry`].
 
 use std::path::Path;
@@ -88,7 +88,7 @@ impl Board {
     /// Read `dir/board.toml` and the partition table next to it, then validate the board.
     ///
     /// Checks the rules that need only this folder. [`Registry::load`](crate::Registry::load)
-    /// adds id uniqueness, the firmware crate features and the C firmware table mirror.
+    /// adds id uniqueness and the firmware crate features.
     ///
     /// # Errors
     ///

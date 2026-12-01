@@ -3,7 +3,8 @@
 //!
 //! A *build* is a folder with `bootloader.bin`, `partitions.bin`, `firmware.bin` and a
 //! `build.json` that says what it is (the CI jobs write it, one folder per board and
-//! implementation, uploaded as the artifact `firmware-<id>[-c]`):
+//! implementation, uploaded as the artifact `firmware-<id>`; `firmware/scripts/images.sh` writes the
+//! same layout):
 //!
 //! ```json
 //! { "board": "esp32-devkit", "version": "0.3.0", "git": "1a2b3c4", "impl": "c", "protocol": 2,
@@ -95,7 +96,7 @@ pub fn discover_builds(from: &Path) -> Result<Vec<Build>, FlashError> {
     dirs.sort();
     if dirs.is_empty() {
         return Err(FlashError::Stage(format!(
-            "no build.json in {} or in a folder below it (expected the CI artifacts, for example firmware-esp32-devkit-c/)",
+            "no build.json in {} or in a folder below it (expected the CI artifacts, for example firmware-esp32-devkit/)",
             from.display()
         )));
     }

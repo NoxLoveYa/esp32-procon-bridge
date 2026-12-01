@@ -1,5 +1,5 @@
 //! One rejection test per rule of `docs/V2-DESIGN.md` 5.3 (each with its sentence), a test per
-//! chip message, matching, the matrix, and cross-checks against the C firmware's table.
+//! chip message, matching, the matrix, and and the frozen hash of the partition table the C firmware used.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -147,17 +147,7 @@ fn template_id_is_reserved() {
 }
 
 #[test]
-fn partitions_equal_firmware_csv() {
-    let c_csv = include_str!("../../../../firmware/partitions.csv");
-    assert_eq!(
-        CSV.replace("\r\n", "\n"),
-        c_csv.replace("\r\n", "\n"),
-        "boards/esp32-devkit/partitions.csv must equal firmware/partitions.csv while the C firmware exists"
-    );
-}
-
-#[test]
-fn partitions_csv_builds_the_partitions_bin_of_the_c_firmware() {
+fn partitions_csv_builds_the_frozen_partitions_bin() {
     let table = esp_idf_part::PartitionTable::try_from_str(CSV).expect("IDF parser reads the CSV");
     let bin = table.to_bin().expect("binary table");
     let hash = Sha256::digest(&bin);
@@ -598,12 +588,11 @@ fn rule8_features_must_exist_in_the_crate() {
         &mutate("features = []", "features = [\"debug-log\", \"turbo\"]"),
     );
     tree.write(
-        "firmware-rs/Cargo.toml",
+        "firmware/Cargo.toml",
         "[package]\nname = \"procon-firmware\"\nversion = \"0.4.0\"\n\n[features]\ndefault = []\ndebug-log = []\n",
     );
     let env = Env {
-        firmware_manifest: Some(tree.0.join("firmware-rs/Cargo.toml")),
-        c_partitions: None,
+        firmware_manifest: Some(tree.0.join("firmware/Cargo.toml")),
     };
     let errors = load(&tree, &env).unwrap_err();
     assert_eq!(errors.len(), 1, "{errors:?}");
@@ -645,12 +634,12 @@ fn env_discover_finds_the_firmware_crate_by_package_name() {
     );
     assert_eq!(Env::discover(&tree.boards()).firmware_manifest, None);
     tree.write(
-        "firmware-rs/Cargo.toml",
+        "firmware/Cargo.toml",
         "[package]\nname = \"procon-firmware\"\n",
     );
     assert!(Env::discover(&tree.boards())
         .firmware_manifest
-        .is_some_and(|p| p.ends_with("firmware-rs/Cargo.toml")));
+        .is_some_and(|p| p.ends_with("firmware/Cargo.toml")));
 }
 
 // --- rule 9: pins ---------------------------------------------------------------------------------
@@ -695,42 +684,6 @@ fn rule9_a_valid_status_led_passes() {
     ))
     .unwrap();
     assert_eq!(board.pins.status_led.unwrap().gpio, 2);
-}
-
-// --- rule 10: the C firmware's table --------------------------------------------------------------
-
-#[test]
-fn rule10_board_table_must_equal_the_c_firmware_table() {
-    let tree = TempTree::with_repo_boards("mirror");
-    tree.write("firmware/partitions.csv", CSV);
-    let env = Env {
-        firmware_manifest: None,
-        c_partitions: Some(tree.0.join("firmware/partitions.csv")),
-    };
-    load(&tree, &env).unwrap_or_else(|e| panic!("{e:?}"));
-
-    tree.write(
-        "firmware/partitions.csv",
-        &CSV.replace("0x180000", "0x1c0000"),
-    );
-    let errors = load(&tree, &env).unwrap_err();
-    assert!(
-        errors.iter().any(|e| e.rule == Rule::CsvMirror
-            && e.message.contains(
-                "boards/esp32-devkit/partitions.csv differs from firmware/partitions.csv"
-            )),
-        "{errors:?}"
-    );
-}
-
-#[test]
-fn rule10_does_not_apply_once_the_c_firmware_is_gone() {
-    let tree = TempTree::with_repo_boards("nomirror");
-    tree.write(
-        "boards/esp32-devkit/partitions.csv",
-        &CSV.replace("0x180000", "0x100000"),
-    );
-    load(&tree, &Env::default()).unwrap_or_else(|e| panic!("{e:?}"));
 }
 
 // --- tree-level -----------------------------------------------------------------------------------

@@ -1,6 +1,5 @@
 //! The set of boards: loading `boards/`, the embedded copy for the app, matching a detected chip,
-//! the CI matrix, and the rules that need the whole repository (uniqueness, firmware features,
-//! the C firmware table mirror).
+//! the CI matrix, and the rules that need the whole repository (uniqueness, firmware features).
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -26,25 +25,15 @@ pub struct Env {
     /// `Cargo.toml` of the platform crate `procon-firmware` (rule 8). `None`: the features of
     /// every board must be empty.
     pub firmware_manifest: Option<PathBuf>,
-    /// `partitions.csv` of the C firmware (rule 10). `None`: the C firmware is gone, no mirror.
-    pub c_partitions: Option<PathBuf>,
 }
 
 impl Env {
-    /// Look next to the boards folder: `../firmware-rs/Cargo.toml` (or `../firmware/Cargo.toml` once
-    /// the Rust firmware took that folder) and `../firmware/partitions.csv`.
+    /// Look next to the boards folder: `../firmware/Cargo.toml`, when its package is
+    /// `procon-firmware`.
     pub fn discover(boards_root: &Path) -> Env {
-        let repo = boards_root.join("..");
-        let firmware_manifest = ["firmware-rs", "firmware"]
-            .iter()
-            .map(|d| repo.join(d).join("Cargo.toml"))
-            .find(|p| package_name(p).as_deref() == Some("procon-firmware"));
-        let c_partitions =
-            Some(repo.join("firmware").join("partitions.csv")).filter(|p| p.is_file());
-        Env {
-            firmware_manifest,
-            c_partitions,
-        }
+        let firmware_manifest = Some(boards_root.join("../firmware/Cargo.toml"))
+            .filter(|p| package_name(p).as_deref() == Some("procon-firmware"));
+        Env { firmware_manifest }
     }
 }
 
@@ -159,7 +148,7 @@ pub struct Registry {
 
 impl Registry {
     /// Load and validate `boards/` with every rule of the design, looking for the firmware crate
-    /// and the C firmware next to it ([`Env::discover`]).
+    /// next to it ([`Env::discover`]).
     ///
     /// # Errors
     ///
@@ -168,7 +157,7 @@ impl Registry {
         Registry::load_with(boards_root, &Env::discover(boards_root))
     }
 
-    /// [`Registry::load`] with explicit places for rules 8 and 10.
+    /// [`Registry::load`] with an explicit place for rule 8.
     ///
     /// # Errors
     ///
@@ -207,14 +196,8 @@ impl Registry {
             .firmware_manifest
             .as_deref()
             .map(|m| crate_features(m).map_err(|e| (m.to_owned(), e)));
-        let csv_mirror = env.c_partitions.as_deref().map(|p| {
-            std::fs::read_to_string(p).map_err(|e| format!("cannot read {}: {e}", p.display()))
-        });
         for (folder, board) in &parsed {
             check_firmware_features(folder, board, features.as_ref(), &mut errors);
-            if board.id == "esp32-devkit" {
-                check_csv_mirror(folder, board, boards_root, csv_mirror.as_ref(), &mut errors);
-            }
         }
         let mut registry = Registry::from_parsed(parsed, &mut errors);
         if registry.template.is_none() && errors.is_empty() {
@@ -487,7 +470,7 @@ fn check_firmware_features(
             folder,
             Rule::Firmware,
             format!(
-                "firmware.features {:?} cannot be checked: no firmware-rs/Cargo.toml (package {:?}) next to boards/",
+                "firmware.features {:?} cannot be checked: no firmware/Cargo.toml (package {:?}) next to boards/",
                 board.firmware.features, board.firmware.crate_name
             ),
         )),
@@ -507,38 +490,5 @@ fn check_firmware_features(
                 }
             }
         }
-    }
-}
-
-/// Rule 10: the board's table is the C firmware's table.
-fn check_csv_mirror(
-    folder: &str,
-    board: &Board,
-    boards_root: &Path,
-    c_csv: Option<&Result<String, String>>,
-    errors: &mut Vec<BoardError>,
-) {
-    let Some(c_csv) = c_csv else { return };
-    let c_csv = match c_csv {
-        Ok(text) => text,
-        Err(msg) => {
-            errors.push(BoardError::new(folder, Rule::CsvMirror, msg.clone()));
-            return;
-        }
-    };
-    let path = boards_root.join(folder).join(&board.flash.partitions);
-    let Ok(own) = std::fs::read_to_string(&path) else {
-        return; // already reported by Board::load
-    };
-    if own.replace("\r\n", "\n") != c_csv.replace("\r\n", "\n") {
-        errors.push(BoardError::new(
-            folder,
-            Rule::CsvMirror,
-            format!(
-                "boards/{folder}/{} differs from firmware/partitions.csv: while the C firmware exists \
-                 both must be the same file, or pairings are lost when switching firmware",
-                board.flash.partitions
-            ),
-        ));
     }
 }
