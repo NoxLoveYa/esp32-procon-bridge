@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-01
+
 ### Added
 
 - App: the live controller shows which way the pad turns. Three blue arrows on the drawing (yaw above the touchpad, roll
@@ -244,6 +246,7 @@ Switch 2.**
 - Rumble is best effort and not implemented over Bluetooth-connected controllers.
 - The ESP32 cannot wake a sleeping console.
 
-[Unreleased]: https://github.com/NoxLoveYa/esp32-procon-bridge/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/NoxLoveYa/esp32-procon-bridge/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/NoxLoveYa/esp32-procon-bridge/releases/tag/v0.5.0
 [0.4.0]: https://github.com/NoxLoveYa/esp32-procon-bridge/releases/tag/v0.4.0
 [0.2.0]: https://github.com/NoxLoveYa/esp32-procon-bridge/releases/tag/v0.2.0
