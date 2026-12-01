@@ -73,8 +73,10 @@ answers the Switch's handshake and sends 0x30 input reports at a rate set at run
 
 3. **Pair with the Switch 2** (first time only). On the Switch 2 open
    **HOME -> Controllers -> Change Grip/Order** and leave it open, click **Pair** in the app, and when the
-   Switch asks press L + R on the controller. Next times: power the ESP32 and start the app; it connects by
-   itself and can start with Windows.
+   Switch asks press L + R on the controller. Next times: power the ESP32 and start the app with a controller
+   connected; it connects by itself and can start with Windows. The Switch sees the controller only while the
+   app runs with a controller connected: the ESP32 stays hidden (standby) otherwise, and drops the link 2 s
+   after the app or the controller goes away.
 
 4. **Tune and measure** (optional): the **Settings** section holds the report gap, the send mode, the gyro scaling and
    power saving; the **Latency** section shows the numbers live and copies the summary.

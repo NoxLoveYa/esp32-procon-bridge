@@ -11,7 +11,7 @@ use crate::watch::WatchAction;
 use super::{Bridge, KEY_HOST, STATE_CONNECTING, STATE_IDLE, WATCH_STRIKES_BEFORE_RESTART};
 
 /// `time_reached(t, deadline)`: `t` is at or after `deadline`, wrap-safe.
-fn reached(t: Ms32, deadline: Ms32) -> bool {
+pub(super) fn reached(t: Ms32, deadline: Ms32) -> bool {
     t.since(deadline) >= 0
 }
 
@@ -86,6 +86,9 @@ impl<P: Platform> Bridge<P> {
             return;
         }
 
+        // The PC is back: leave standby before a button press wakes the firmware.
+        self.standby_leave_poll();
+
         if f.wake_req.get() {
             f.wake_req.set(false);
             if f.asleep.get() && f.have_host.get() && !f.connected.get() && !f.forgetting.get() {
@@ -144,6 +147,9 @@ impl<P: Platform> Bridge<P> {
                 }
             }
         }
+
+        // The PC is gone: stop paging, release the link, wait in standby.
+        self.standby_enter_poll(t);
 
         let enforce_at = Ms32::new(f.sniff_enforce_ms.get());
         if f.streaming.get() && f.connected.get() && reached(t, enforce_at.after(2000)) {

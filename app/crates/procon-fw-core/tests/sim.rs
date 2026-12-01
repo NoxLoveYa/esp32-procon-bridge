@@ -3100,3 +3100,424 @@ fn readme_lists_every_core_f_id_with_a_function_and_an_existing_test() {
     // callback set-up, the shim's private-struct hack, the debug log drain.
     assert_eq!(platform_only, [31, 48, 54, 80]);
 }
+
+// ---- S16: host presence and standby ----
+//
+// The Switch sees the controller only while the PC streams INPUT. These run a release build's tunables
+// (`Sim::standby()`, `host_idle_ms` 2000); S01..S15 above run with the rule off (`host_idle_ms` 0).
+
+const RELEASED: &str = "standby: no input from the PC for 2 s, Switch link released";
+
+fn standby_host() -> Sim {
+    let s = Sim::standby();
+    s.p().store.put_addr("host", SWITCH_ADDR);
+    s
+}
+
+fn visibilities(s: &Sim) -> Vec<Visibility> {
+    calls_of(s, |c| matches!(c, Call::SetVisibility(_)))
+        .into_iter()
+        .filter_map(|r| match r.what {
+            Call::SetVisibility(v) => Some(v),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A release-build firmware with the Switch stored: 10 s of standby (no INPUT), then a pad for
+/// `pad_for_us` pages the Switch, which connects and runs the handshake. Returns the simulation, once
+/// streaming, and the time the pad ends.
+fn standby_streaming(pad_for_us: i64) -> (Sim, i64) {
+    let mut s = standby_host();
+    s.boot();
+    s.run_for_ms(10_000);
+    let t0 = s.now();
+    s.pad(t0 + MS, t0 + pad_for_us, 4 * MS, 200);
+    assert!(
+        s.run_until_true(2_000 * MS, |s| s.bridge.is_connected()),
+        "the first INPUT pages the Switch and it connects"
+    );
+    let last = s.switch_handshake(300 * MS, 30 * MS);
+    s.run_until(last + 500 * MS);
+    assert_eq!(s.bridge.state(), STATE_STREAMING);
+    (s, t0 + pad_for_us)
+}
+
+/// The pad of `standby_streaming`, again from now for `for_us`.
+fn pad_again(s: &mut Sim, for_us: i64) {
+    let t = s.now();
+    s.pad(t + MS, t + for_us, 4 * MS, 200);
+}
+
+#[test]
+fn s16_boot_with_a_stored_host_and_no_input_never_pages_the_switch() {
+    let mut s = standby_host();
+    s.boot();
+    s.run_for_ms(10_000);
+
+    assert!(s.bridge.has_host(), "the bond is kept");
+    assert!(s.bridge.is_standby());
+    assert!(!s.bridge.host_present());
+    assert_eq!(s.bridge.state(), STATE_IDLE);
+    assert_eq!(connects(&s).len(), 0, "no page for 10 s");
+    assert_eq!(n(&s, "standby: waiting for input from the PC"), 1);
+    assert_eq!(n(&s, "reconnect to stored host"), 0);
+    assert_eq!(n(&s, "connected to"), 0);
+    // Not connectable, not discoverable: the only scan mode ever set is hidden.
+    assert_eq!(visibilities(&s), vec![Visibility::Hidden]);
+    // STATUS 0 the whole time, once a second.
+    let st = statuses(&s);
+    assert!(st.len() >= 9, "{st:?}");
+    assert!(st.iter().all(|(state, _)| *state == STATE_IDLE), "{st:?}");
+    assert_eq!(s.p().restarts(), 0);
+}
+
+#[test]
+fn s16_the_first_input_pages_the_switch_and_it_connects() {
+    let mut s = standby_host();
+    s.boot();
+    s.run_for_ms(10_000);
+    let t = s.now();
+    s.pad(t + MS, t + 6_000 * MS, 4 * MS, 200);
+    s.run_for_ms(600);
+
+    let c = connects(&s);
+    assert_eq!(c.len(), 1, "{c:?}");
+    assert!(
+        (t..=t + 20 * MS).contains(&c[0]),
+        "the page follows the first INPUT at once, not after the 200 ms poll: {} ms",
+        (c[0] - t) / MS
+    );
+    let t_log = first(&s, "input from the PC: connecting to the Switch");
+    assert!(t_log >= t && t_log < t + 20 * MS);
+    assert_eq!(n(&s, "input from the PC: connecting to the Switch"), 1);
+    assert!(!s.bridge.is_standby());
+    assert_eq!(s.bridge.state(), STATE_HANDSHAKE, "connected");
+    assert_eq!(
+        visibilities(&s),
+        vec![
+            Visibility::Hidden,
+            Visibility::Connectable,
+            Visibility::Hidden
+        ]
+    );
+}
+
+#[test]
+fn s16_input_that_arrives_while_bluetooth_starts_pages_at_boot() {
+    let mut s = standby_host();
+    s.boot();
+    s.input_at(s.now() + 500, Sim::pad_payload(0)); // before the HID app registers (1 ms)
+    s.run_for_ms(700);
+    assert!(!s.bridge.is_standby());
+    assert_eq!(n(&s, "standby: waiting for input from the PC"), 0);
+    first(&s, "reconnect to stored host 48:F1:EB:11:22:33");
+    assert_eq!(connects(&s).len(), 1, "paged 300 ms after the registration");
+    assert_eq!(s.bridge.state(), STATE_HANDSHAKE, "and connected");
+}
+
+#[test]
+fn s16_streaming_then_input_stops_releases_the_link_after_2s_and_does_not_page_again() {
+    let (mut s, t_end) = standby_streaming(8_000 * MS);
+    s.run_until(t_end + 30_000 * MS);
+
+    let t_rel = first(&s, RELEASED);
+    assert_eq!(n(&s, "standby: no input"), 1, "{:#?}", s.logs());
+    assert!(
+        (t_end + 1_995 * MS..=t_end + 2_300 * MS).contains(&t_rel),
+        "released {} ms after the last INPUT",
+        (t_rel - t_end) / MS
+    );
+    // A plain ACL disconnect, posted to the stack's task once: no virtual-cable unplug, bond kept.
+    assert_eq!(
+        n_calls(&s, |c| *c
+            == Call::Post {
+                op: QuirkOp::ReleaseLink,
+                queued: true
+            }),
+        1
+    );
+    assert_eq!(n_calls(&s, |c| *c == Call::AclDisconnect), 1);
+    assert_eq!(n_calls(&s, |c| *c == Call::VcUnplug), 0);
+    assert_eq!(n_calls(&s, |c| *c == Call::RemoveBonds), 0);
+    assert_eq!(n_calls(&s, |c| matches!(c, Call::StoreErase(_))), 0);
+    assert!(s.bridge.has_host());
+    assert_eq!(s.p().store.addr_of("host"), Some(SWITCH_ADDR));
+    // The link dropped, the Switch was told nothing more, and nobody pages it for 28 s.
+    assert_eq!(n(&s, "acl disconnected"), 1);
+    assert!(!s.bridge.is_connected());
+    assert!(s.bridge.is_standby());
+    assert_eq!(s.bridge.state(), STATE_IDLE);
+    assert_eq!(statuses(&s).last().map(|x| x.0), Some(STATE_IDLE));
+    assert_eq!(connects(&s).len(), 1, "only the page that started the link");
+    assert_eq!(s.p().restarts(), 0);
+    assert_eq!(n(&s, "watchdog"), 0);
+    // No 0x30 after the release; the motors are told to stop.
+    assert!(s.p().reports(0x30).iter().all(|r| r.0 < t_rel + 10 * MS));
+    assert!(s
+        .p()
+        .host
+        .rumbles()
+        .iter()
+        .any(|r| r == &vec![0, 1, 0x40, 0x40, 0, 1, 0x40, 0x40]));
+    assert_eq!(*visibilities(&s).last().unwrap(), Visibility::Hidden);
+}
+
+#[test]
+fn s16_input_resuming_in_standby_reconnects() {
+    let (mut s, t_end) = standby_streaming(8_000 * MS);
+    s.run_until(t_end + 30_000 * MS);
+    assert!(s.bridge.is_standby());
+    let pages = connects(&s).len();
+
+    pad_again(&mut s, 8_000 * MS);
+    assert!(
+        s.run_until_true(2_000 * MS, |s| s.bridge.is_connected()),
+        "paged again"
+    );
+    assert_eq!(connects(&s).len(), pages + 1);
+    assert_eq!(n(&s, "input from the PC: connecting to the Switch"), 2);
+    let last = s.switch_handshake(300 * MS, 30 * MS);
+    s.run_until(last + 500 * MS);
+    assert_eq!(s.bridge.state(), STATE_STREAMING);
+    assert!(!s.bridge.is_standby());
+    // The stored host is the same one: no NVS write of a new host.
+    assert_eq!(s.p().store.addr_of("host"), Some(SWITCH_ADDR));
+    assert_eq!(n_calls(&s, |c| *c == Call::VcUnplug), 0);
+}
+
+#[test]
+fn s16_input_that_stops_while_the_switch_is_being_paged_stops_the_pages() {
+    let mut s = standby_host();
+    s.p().stack.default_connect.set(ConnectPlan::Silent); // the Switch does not answer
+    s.boot();
+    s.run_for_ms(1_000);
+    let t = s.now();
+    s.pad(t + MS, t + 1_000 * MS, 4 * MS, 0);
+    s.run_for_ms(1_100);
+    assert_eq!(connects(&s).len(), 1, "paged once, no answer");
+    assert_eq!(s.bridge.state(), STATE_CONNECTING);
+    s.run_for_ms(2_400); // 2 s after the last INPUT
+    first(
+        &s,
+        "standby: no input from the PC for 2 s, not paging the Switch",
+    );
+    assert_eq!(s.bridge.state(), STATE_IDLE);
+    assert!(s.bridge.is_standby());
+    let pages = connects(&s).len();
+    s.run_for_ms(60_000); // past the 12 s connect timeout: no retry, no restart
+    assert_eq!(connects(&s).len(), pages);
+    assert_eq!(s.p().restarts(), 0);
+    assert_eq!(n(&s, "connect failed"), 0);
+    assert_eq!(*visibilities(&s).last().unwrap(), Visibility::Hidden);
+}
+
+#[test]
+fn s16_pairing_mode_is_discoverable_without_input() {
+    // No stored host: pairing from boot, 10 s with no INPUT.
+    let mut s = Sim::standby();
+    s.boot();
+    s.run_for_ms(10_000);
+    assert_eq!(s.bridge.state(), STATE_PAIRING);
+    assert!(!s.bridge.is_standby());
+    assert_eq!(visibilities(&s), vec![Visibility::Discoverable]);
+    assert_eq!(n(&s, "standby"), 0);
+
+    // A stored host in standby, then COMMAND 0x01 (Pair): discoverable until paired or cancelled.
+    let mut s = standby_host();
+    s.boot();
+    s.run_for_ms(5_000);
+    assert!(s.bridge.is_standby());
+    let t = s.now();
+    s.command_at(t + MS, 0x01);
+    s.run_for_ms(1_000);
+    assert_eq!(s.bridge.state(), STATE_PAIRING);
+    assert!(!s.bridge.is_standby());
+    assert!(!s.bridge.has_host(), "forgotten");
+    s.run_for_ms(20_000); // no INPUT at all
+    assert_eq!(s.bridge.state(), STATE_PAIRING);
+    assert_eq!(*visibilities(&s).last().unwrap(), Visibility::Discoverable);
+    assert_eq!(n(&s, "standby: no input"), 0);
+}
+
+#[test]
+fn s16_the_pairing_link_streams_once_then_the_rule_applies() {
+    // Pairing with no controller at all: the Switch connects and the handshake runs through, the app
+    // sees STATUS 4. The PC is absent, so the link is released as soon as it streamed.
+    let mut s = Sim::standby();
+    s.boot();
+    s.run_for_ms(10);
+    s.gap(
+        0,
+        GapEvent::AuthComplete {
+            status: 0,
+            addr: SWITCH_ADDR,
+        },
+    );
+    s.switch_opens(1_000, SWITCH_ADDR);
+    s.switch_handshake(300 * MS, 30 * MS);
+    assert!(
+        s.run_until_true(3_000 * MS, |s| s.bridge.state() == STATE_STREAMING),
+        "the handshake runs through with no INPUT"
+    );
+    assert_eq!(
+        n(&s, "standby: no input"),
+        0,
+        "not released before it streamed"
+    );
+    assert!(statuses(&s).iter().any(|(st, _)| *st == STATE_STREAMING));
+
+    s.run_for_ms(1_000);
+    first(&s, RELEASED);
+    assert_eq!(s.bridge.state(), STATE_IDLE);
+    assert!(s.bridge.is_standby());
+    assert!(s.bridge.has_host(), "the pairing left a bond");
+    assert_eq!(n_calls(&s, |c| *c == Call::VcUnplug), 0);
+    s.run_for_ms(20_000);
+    assert_eq!(connects(&s).len(), 0, "nobody pages the Switch");
+}
+
+#[test]
+fn s16_a_sleeping_switch_still_needs_a_button_not_just_frames() {
+    let (mut s, _) = standby_streaming(60_000 * MS);
+    s.switch_sub(MS, 0x99, 0x06, &[0x00]); // the Switch goes to sleep
+    s.run_for_ms(1_000);
+    assert!(s.bridge.is_asleep());
+    assert_eq!(s.bridge.state(), STATE_IDLE);
+    assert_eq!(
+        n(&s, "standby: no input"),
+        0,
+        "the PC is present: asleep, not standby"
+    );
+
+    // INPUT frames keep coming at 250 Hz with nothing pressed: no page.
+    s.run_for_ms(8_000);
+    assert_eq!(connects(&s).len(), 1, "only the page that started the link");
+    assert_eq!(s.bridge.state(), STATE_IDLE);
+    assert_eq!(n(&s, "button pressed while idle"), 0);
+    assert_eq!(n(&s, "input from the PC"), 1, "the first page only");
+
+    // A button does.
+    s.input_at(s.now() + MS, press_a());
+    s.run_for_ms(20);
+    first(&s, "button pressed while idle: reconnecting");
+    assert_eq!(s.bridge.state(), STATE_CONNECTING);
+    assert_eq!(connects(&s).len(), 2);
+}
+
+#[test]
+fn s16_a_switch_that_slept_and_a_pc_that_left_wait_for_a_button_after_the_pc_returns() {
+    let (mut s, _) = standby_streaming(4_000 * MS);
+    s.switch_sub(MS, 0x99, 0x06, &[0x00]);
+    s.run_for_ms(1_000);
+    assert!(s.bridge.is_asleep());
+    assert_eq!(*visibilities(&s).last().unwrap(), Visibility::Connectable);
+
+    // The pad ends: standby, still asleep, hidden.
+    s.run_for_ms(8_000);
+    first(
+        &s,
+        "standby: no input from the PC for 2 s, not paging the Switch",
+    );
+    assert!(s.bridge.is_standby() && s.bridge.is_asleep());
+    assert_eq!(*visibilities(&s).last().unwrap(), Visibility::Hidden);
+    assert_eq!(s.bridge.state(), STATE_IDLE);
+
+    // The PC returns with nothing pressed: the Switch is not paged.
+    pad_again(&mut s, 3_000 * MS);
+    s.run_for_ms(2_000);
+    first(
+        &s,
+        "input from the PC: Switch asleep, idle until a button is pressed",
+    );
+    assert!(!s.bridge.is_standby() && s.bridge.is_asleep());
+    assert_eq!(*visibilities(&s).last().unwrap(), Visibility::Connectable);
+    assert_eq!(connects(&s).len(), 1);
+
+    // A button pages it.
+    s.input_at(s.now() + MS, press_a());
+    s.run_for_ms(20);
+    first(&s, "button pressed while idle: reconnecting");
+    assert_eq!(connects(&s).len(), 2);
+}
+
+#[test]
+fn s16_the_watchdog_never_restarts_in_standby() {
+    let (mut s, t_end) = standby_streaming(8_000 * MS);
+    s.run_until(t_end + 120_000 * MS);
+    assert_eq!(s.p().restarts(), 0);
+    assert!(!s.halted());
+    assert_eq!(n(&s, "watchdog"), 0);
+    assert_eq!(n_calls(&s, |c| *c == Call::PmRepair), 0);
+    assert_eq!(s.bridge.state(), STATE_IDLE);
+}
+
+#[test]
+fn s16_a_link_that_does_not_drop_is_released_again_every_second_without_a_restart() {
+    let (mut s, t_end) = standby_streaming(8_000 * MS);
+    s.p().stack.acl_silent.set(true); // the Switch does not let go
+    s.run_until(t_end + 20_000 * MS);
+    assert_eq!(s.p().restarts(), 0);
+    assert_eq!(n(&s, "watchdog"), 0, "closing keeps the watchdog asleep");
+    let again = n(&s, "standby: Switch link still up, releasing it again");
+    assert!(
+        (12..=18).contains(&again),
+        "released again {again} times in 18 s"
+    );
+    assert_eq!(s.bridge.state(), STATE_IDLE);
+    assert!(s.bridge.is_connected(), "still up as far as the stack says");
+
+    // It lets go at last, and the PC is back: the link comes up again.
+    s.p().stack.acl_silent.set(false);
+    pad_again(&mut s, 8_000 * MS);
+    assert!(
+        s.run_until_true(4_000 * MS, |s| !s.bridge.is_connected()),
+        "dropped"
+    );
+    assert!(s.run_until_true(2_000 * MS, |s| s.bridge.is_connected()));
+    assert_eq!(connects(&s).len(), 2);
+    assert_eq!(s.p().restarts(), 0);
+}
+
+#[test]
+fn s16_the_idle_time_is_a_tunable_and_zero_switches_the_rule_off() {
+    use procon_fw_core::bridge::BridgeConfig;
+    use procon_fw_core::tunables::Tunables;
+
+    // 500 ms: released after half a second, the line says so.
+    let cfg = BridgeConfig {
+        tunables: Tunables {
+            host_idle_ms: 500,
+            ..Tunables::DEFAULT
+        },
+        ..standby_config()
+    };
+    let mut s = Sim::with(cfg, SimOpts::default());
+    s.p().store.put_addr("host", SWITCH_ADDR);
+    s.boot();
+    s.run_for_ms(1_000);
+    let t = s.now();
+    s.pad(t + MS, t + 4_000 * MS, 4 * MS, 0);
+    assert!(s.run_until_true(2_000 * MS, |s| s.bridge.is_connected()));
+    s.run_until(t + 4_000 * MS + 1_000 * MS);
+    let t_rel = first(
+        &s,
+        "standby: no input from the PC for 500 ms, Switch link released",
+    );
+    assert!(
+        (t + 4_000 * MS + 495 * MS..=t + 4_000 * MS + 750 * MS).contains(&t_rel),
+        "{} ms after the last INPUT",
+        (t_rel - (t + 4_000 * MS)) / MS
+    );
+
+    // 0: as firmware 0.4.0: pages at boot with no INPUT, never releases.
+    let mut s = with_stored_host();
+    s.boot();
+    s.run_for_ms(5_000);
+    assert!(s.bridge.host_present());
+    assert!(!s.bridge.is_standby());
+    assert_eq!(s.bridge.state(), STATE_HANDSHAKE, "paged and connected");
+    s.run_for_ms(60_000);
+    assert!(s.bridge.is_connected());
+    assert_eq!(n(&s, "standby"), 0);
+}

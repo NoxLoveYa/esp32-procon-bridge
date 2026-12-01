@@ -34,14 +34,29 @@ pub const SWITCH_ADDR: [u8; 6] = [0x48, 0xF1, 0xEB, 0x11, 0x22, 0x33];
 /// The controller's own BD address.
 pub const OWN_ADDR: [u8; 6] = [0x7C, 0xBB, 0x8A, 0x13, 0xD7, 0x21];
 
-/// The configuration of the firmware 0.4.0 test build of the scenarios (section 4.4 of the design).
+/// The configuration of the firmware 0.4.0 test build of the scenarios S01..S15 (section 4.4 of the
+/// design): every tunable at its default but `host_idle_ms = 0`, so the PC counts as always present and
+/// the firmware pages and stays connected without INPUT, as 0.4.0 did. They test the link logic, not the
+/// host-presence rule; [`standby_config`] (the real defaults) does that.
 pub fn test_config() -> BridgeConfig {
     BridgeConfig {
-        tunables: Tunables::DEFAULT,
+        tunables: Tunables {
+            host_idle_ms: 0,
+            ..Tunables::DEFAULT
+        },
         identity: FirmwareIdentity::rust([0, 4, 0], "esp32-devkit", "8950b84"),
         version_text: "0.4.0",
         chip_revision: 301,
         debug_log: false,
+    }
+}
+
+/// The configuration of a release build: every tunable at its default, so the host-presence rule is on
+/// (`host_idle_ms` 2000): standby until INPUT arrives, standby again 2 s after it stops.
+pub fn standby_config() -> BridgeConfig {
+    BridgeConfig {
+        tunables: Tunables::DEFAULT,
+        ..test_config()
     }
 }
 
@@ -107,6 +122,11 @@ pub struct Sim {
 impl Sim {
     pub fn new() -> Self {
         Self::with(test_config(), SimOpts::default())
+    }
+
+    /// A simulation of a release build: the host-presence rule is on ([`standby_config`]).
+    pub fn standby() -> Self {
+        Self::with(standby_config(), SimOpts::default())
     }
 
     pub fn with(cfg: BridgeConfig, opts: SimOpts) -> Self {

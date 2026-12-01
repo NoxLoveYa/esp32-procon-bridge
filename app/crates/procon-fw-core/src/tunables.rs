@@ -194,6 +194,12 @@ tunables! {
     mgr_sniff_enforce_ms, "PROCON_MGR_SNIFF_ENFORCE_MS", 400, 50, 60000;
     /// A button press while idle reconnects; with no link after this long it idles again.
     mgr_wake_giveup_ms, "PROCON_MGR_WAKE_GIVEUP_MS", 30000, 1000, 3600000;
+
+    // ---- host presence (not in the C firmware) ----
+    /// The PC is present while an INPUT frame arrived within this long. The firmware pages the stored
+    /// Switch only while it is, and releases the link (standby) when it is not. 0 = always present: page at
+    /// boot and never release, as firmware 0.4.0 did.
+    host_idle_ms, "PROCON_HOST_IDLE_MS", 2000, 0, 60000;
 }
 
 impl Tunables {
@@ -316,6 +322,7 @@ mod tests {
             ),
             (40, 12000, 5, 3000, 400, 30000)
         );
+        assert_eq!(t.host_idle_ms, 2000, "host presence: 2 s without INPUT");
     }
 
     #[test]

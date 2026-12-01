@@ -17,5 +17,5 @@ pub use platform::{
     Call, ConnectPlan, Ctx, FakeClock, FakeHost, FakePlatform, FakeStack, FakeStore, Frame,
     OwnedHid, Pending, Rec,
 };
-pub use sim::{test_config, Sim, SimOpts, OWN_ADDR, SWITCH_ADDR};
+pub use sim::{standby_config, test_config, Sim, SimOpts, OWN_ADDR, SWITCH_ADDR};
 pub use switch::{FakeSwitch, IDLE_RUMBLE};

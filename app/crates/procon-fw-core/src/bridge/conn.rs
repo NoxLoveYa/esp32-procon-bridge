@@ -26,6 +26,8 @@ impl<P: Platform> Bridge<P> {
     /// (0x2000, CoD 0x002508, which the Switch 2 needs) is put in by the manager's CoD enforcer.
     pub(crate) fn enter_pairing(&self) {
         self.f.connect_inflight.set(false);
+        self.f.standby.set(false); // pairing ignores whether the PC is present
+        self.f.standby_woken.set(false);
         self.set_state(STATE_PAIRING);
         if let Err(e) = self.platform.set_visibility(Visibility::Discoverable) {
             log!(
@@ -47,6 +49,8 @@ impl<P: Platform> Bridge<P> {
     /// can also page us; not discoverable.
     pub(crate) fn enter_connecting(&self, delay_ms: u32) {
         self.f.connect_inflight.set(false);
+        self.f.standby.set(false);
+        self.f.standby_woken.set(false);
         let at = self.platform.now_ms().after(delay_ms);
         self.f.next_connect_ms.set(at.get());
         self.set_state(STATE_CONNECTING);
@@ -56,6 +60,8 @@ impl<P: Platform> Bridge<P> {
 
     /// The HID link opened (F78): a new session, everything per-connection reset.
     pub(crate) fn on_connected(&self, addr: [u8; 6]) {
+        // A link that opens while pairing mode is on is the pairing link: the PC rule waits for its stream.
+        self.f.pair_link.set(self.f.state.get() == STATE_PAIRING);
         self.pro.with(|p| {
             if let Some(pro) = p {
                 pro.session_reset();
@@ -143,6 +149,7 @@ impl<P: Platform> Bridge<P> {
         f.streaming.set(false);
         f.connect_inflight.set(false);
         f.sniff_interval.set(0);
+        f.release_tries.set(0);
         if was_connected {
             self.send_neutral_rumble();
         }
@@ -166,11 +173,23 @@ impl<P: Platform> Bridge<P> {
             f.wake_req.set(false);
             f.connect_fails.set(0);
             self.set_state(STATE_IDLE);
-            let _ = self.platform.set_visibility(Visibility::Connectable);
+            // In standby (the PC is gone too) the console cannot page us either.
+            let _ = self.platform.set_visibility(if f.standby.get() {
+                Visibility::Hidden
+            } else {
+                Visibility::Connectable
+            });
             log!(
                 self,
                 "disconnected, Switch asleep: idle until a button is pressed"
             );
+            return;
+        }
+        if f.standby.get() {
+            // Standby: the link went because the PC is gone, or a page failed. Neither is retried.
+            f.connect_fails.set(0);
+            self.set_state(STATE_IDLE);
+            let _ = self.platform.set_visibility(Visibility::Hidden);
             return;
         }
         if f.have_host.get() {

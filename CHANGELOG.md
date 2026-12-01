@@ -5,6 +5,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Rust firmware: the ESP32 now shows up on the Switch only while the PC app runs with a controller connected. It
+  used to page the bonded Switch at every boot and stream neutral input with the app closed, so the Switch showed a
+  phantom controller. Now the PC counts as present while an INPUT frame arrived in the last 2 s (build tunable
+  `PROCON_HOST_IDLE_MS`, `0` = the old behaviour). Without it the firmware is in standby: STATUS 0, not paging, not
+  connectable, not discoverable (LOG `standby: waiting for input from the PC`). The first INPUT pages the Switch as
+  before (`input from the PC: connecting to the Switch`). When INPUT stops for 2 s the firmware ends the Bluetooth link
+  with an ACL disconnect (no virtual-cable unplug, the bond stays) and goes back to standby (`standby: no input from
+  the PC for 2 s, Switch link released`); the stuck-link watchdog and the restart logic ignore this. A Switch that went
+  to sleep still needs a button press, and pairing mode (COMMAND 0x01) still works with no INPUT. No wire protocol change,
+  older apps keep working (the link lives while they stream). See `docs/PROTOCOL.md`, "Firmware behaviour: host presence
+  and standby".
+- App: the overview reads "Standby: connect a controller to show up on the Switch" when the bridge runs, the ESP32
+  reports STATUS 0 and no controller is open. (The app already sent INPUT only while a controller is open.)
+
 ## [0.4.0] - 2026-12-01
 
 ### Fixed

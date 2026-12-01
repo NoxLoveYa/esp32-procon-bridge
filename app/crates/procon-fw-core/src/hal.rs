@@ -158,6 +158,8 @@ pub enum QuirkOp {
     WatchDisconnect,
     /// `hid_flags_cb`: reset the HID layer's per-connection flags when it is idle.
     ResetHidFlags,
+    /// Standby (the PC is gone): HCI Disconnect of the ACL link, the bond stays.
+    ReleaseLink,
     /// Debug: set the stale congested flag by hand (command 0x75).
     #[cfg(feature = "debug-cmds")]
     SetCongested,

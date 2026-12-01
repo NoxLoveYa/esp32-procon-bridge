@@ -40,8 +40,19 @@ the send timer (`SendStep::Wait`), the manager's 200 ms and the status task's 1 
 
 ### State queries
 
-`state()` (STATUS 0..4), `is_connected()`, `is_streaming()`, `is_closing()`, `is_asleep()`, `has_host()`, `host()`,
-`effective_gap_ms()`, `accepted_total()`, `sniff_interval()`, `player_lights()`, `hold_until()`, `settings()`.
+`state()` (STATUS 0..4), `is_connected()`, `is_streaming()`, `is_closing()`, `is_asleep()`, `is_standby()`,
+`host_present()`, `has_host()`, `host()`, `effective_gap_ms()`, `accepted_total()`, `sniff_interval()`, `player_lights()`,
+`hold_until()`, `settings()`.
+
+### Host presence and standby (after 0.4.0, not in the C firmware)
+
+[`standby.rs`](standby.rs): the Switch is paged, and may connect, only while an INPUT frame arrived within the
+`host_idle_ms` tunable (default 2000, `0` = always present). Otherwise the bridge is in standby: STATUS 0, scan mode
+hidden, no paging. Pairing mode ignores it, and so does the pairing link until it has streamed once. The decisions run in
+the manager (`standby_leave_poll` before the wake-up, `standby_enter_poll` after the disconnect request); `on_input` only
+wakes the manager for the first INPUT of a standby. A live link is released with `QuirkOp::ReleaseLink` (HCI Disconnect in
+the stack's task) after `closing` is set, so the watchdog sleeps and the bond stays. Tests: `s16_*` in `tests/sim.rs`,
+which run `Sim::standby()` (the real defaults); S01..S15 run `Sim::new()` with `host_idle_ms = 0`, the 0.4.0 behaviour.
 
 ### Deviations from the sketch of design 5.8 (each forced by the C code)
 

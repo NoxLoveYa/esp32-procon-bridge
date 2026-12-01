@@ -299,7 +299,7 @@ const expect: Record<string, { phase: string; headline: RegExp; action: string |
   detected: { phase: "link-open", headline: /^The board answers but runs no bridge firmware$/, action: "flash" },
   "unsupported-chip": { phase: "link-open", headline: /^This board's chip cannot run the bridge$/, action: null },
   outdated: { phase: "streaming", headline: /^The ESP32 firmware is older than this app$/, action: "flash" },
-  "no-controller": { phase: "ready", headline: /^No controller: connect the SCUF receiver in PS5 mode/, action: null },
+  "no-controller": { phase: "ready", headline: /^Standby: connect a controller to show up on the Switch$/, action: null },
   flashing: { phase: "flashing", headline: /^Flashing firmware: do not unplug the board$/, action: null },
   error: { phase: "error", headline: /^The controller thread stopped/, action: "retry" },
 };

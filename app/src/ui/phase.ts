@@ -19,6 +19,8 @@ export interface PhaseView {
 }
 
 export const HOLDERS = "Close the headless bridge, the PlatformIO monitor, the Arduino IDE or a flasher that uses it.";
+/** STATUS 0 while the app runs with no controller: the firmware pages the Switch only while INPUT arrives. */
+export const STANDBY = "Standby: connect a controller to show up on the Switch";
 export const PAIR_STEPS = "on the Switch 2 open Controllers › Change Grip/Order, then press L + R";
 
 const WORDS: Record<Phase, string> = {
@@ -95,6 +97,8 @@ export function describe(b: BridgeState): PhaseView {
     return view(b.pairing.message || "Pairing failed", "warn", act("pair", "Pair…"));
   }
   if (!b.controller) {
+    // STATUS 0 with no controller to send INPUT: the firmware keeps out of the Switch's sight (standby).
+    if (status?.state === 0) return view(STANDBY, "neutral", null, b.controller_hint);
     return view("No controller: connect the SCUF receiver in PS5 mode, a DualSense or a DualShock 4", "warn", null, b.controller_hint);
   }
   if (!esp) return view("Looking for the ESP32…", "busy", null);

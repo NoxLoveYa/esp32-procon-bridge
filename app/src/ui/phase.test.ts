@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { BridgeState, SwitchState } from "../api";
-import { describe, HOLDERS } from "./phase";
+import { describe, HOLDERS, STANDBY } from "./phase";
 
 const pad = { name: "DualSense", vid: 0x054c, pid: 0x0ce6, layout: "dualsense" as const, bus: "usb" as const, calibration: "device" as const, rumble: true };
 const port = { name: "COM5", vid: 0x10c4, pid: 0xea60, description: "CP210x", serial: null };
@@ -85,9 +85,19 @@ r = v(bridge({ link_problem: { kind: "lost", message: "The ESP32 was unplugged."
 assert.deepEqual([r.headline, r.action?.kind], ["The ESP32 was unplugged.", "retry"]);
 
 // no controller carries the hint
-r = v(bridge({ controller: null, controller_hint: "The SCUF receiver is in PC mode: switch it to PS5 mode for gyro." }, 0));
+const PC_MODE = "The SCUF receiver is in PC mode: switch it to PS5 mode for gyro.";
+r = v(bridge({ controller: null, controller_hint: PC_MODE }, null));
 assert.equal(r.headline, "No controller: connect the SCUF receiver in PS5 mode, a DualSense or a DualShock 4");
-assert.equal(r.detail, "The SCUF receiver is in PC mode: switch it to PS5 mode for gyro.");
+assert.equal(r.detail, PC_MODE);
+
+// no controller, the ESP32 answers STATUS 0: it is in standby (no INPUT, so it keeps out of the Switch's sight)
+r = v(bridge({ controller: null }, 0));
+assert.deepEqual([r.headline, r.tone, r.action], [STANDBY, "neutral", null]);
+assert.equal(r.headline, "Standby: connect a controller to show up on the Switch");
+r = v(bridge({ controller: null, controller_hint: PC_MODE }, 0));
+assert.deepEqual([r.headline, r.detail], [STANDBY, PC_MODE], "the hint stays");
+r = v(bridge({ controller: null }, 2));
+assert.match(r.headline, /^No controller:/, "other STATUS values keep the plain sentence");
 
 // STATUS steps
 r = v(bridge({}, 0));

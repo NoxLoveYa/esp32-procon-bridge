@@ -16,6 +16,7 @@ const fn op_code(op: QuirkOp) -> usize {
         QuirkOp::WatchRepair => 2,
         QuirkOp::WatchDisconnect => 3,
         QuirkOp::ResetHidFlags => 4,
+        QuirkOp::ReleaseLink => 8,
         #[cfg(feature = "debug-log")]
         QuirkOp::SetCongested => 5,
         #[cfg(feature = "debug-log")]
@@ -32,6 +33,7 @@ const fn op_from_code(code: usize) -> Option<QuirkOp> {
         2 => QuirkOp::WatchRepair,
         3 => QuirkOp::WatchDisconnect,
         4 => QuirkOp::ResetHidFlags,
+        8 => QuirkOp::ReleaseLink,
         #[cfg(feature = "debug-log")]
         5 => QuirkOp::SetCongested,
         #[cfg(feature = "debug-log")]

@@ -31,7 +31,10 @@ impl<P: Platform> Bridge<P> {
                 }
                 // The DM is up (it set its own default policy on enable): override it.
                 self.apply_default_link_policy();
-                if f.have_host.get() {
+                if f.have_host.get() && !self.host_present() {
+                    // Nothing pages the Switch until the PC streams INPUT.
+                    self.boot_standby();
+                } else if f.have_host.get() {
                     let host = self.peer.with(|p| p.host);
                     let mut line = LogLine::new();
                     let _ = line.write_str("reconnect to stored host ");

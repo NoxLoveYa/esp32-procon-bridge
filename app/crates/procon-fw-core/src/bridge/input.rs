@@ -33,6 +33,12 @@ impl<P: Platform> Bridge<P> {
         });
         self.counters.with(|c| c.stats.on_input());
 
+        // The PC is back while in standby: the manager leaves it (once, not per frame).
+        if self.f.standby.get() && !self.f.standby_woken.get() {
+            self.f.standby_woken.set(true);
+            self.platform.wake_mgr();
+        }
+
         // A real Pro Controller wakes on a button press.
         let [right, shared, left, ..] = *payload;
         if self.f.asleep.get() && (right | (shared & 0x3F) | left) != 0 {

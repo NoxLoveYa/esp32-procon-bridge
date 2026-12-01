@@ -300,6 +300,18 @@ pub(crate) struct Flags {
     pub forgetting: Flag,
     pub wake_giveup_active: Flag,
 
+    /// Standby: the PC is not present (no INPUT for `host_idle_ms`), so the Switch is neither paged nor
+    /// allowed to connect: not connectable, not discoverable, STATUS 0. Cleared by pairing mode and when the
+    /// PC is present again.
+    pub standby: Flag,
+    /// The RX task already woke the manager for the first INPUT of a standby.
+    pub standby_woken: Flag,
+    /// The live link came up from pairing mode: the PC rule waits until it has streamed once.
+    pub pair_link: Flag,
+    /// Attempts made to release the live link for standby, and when the next one is due (ms).
+    pub release_tries: Cnt,
+    pub release_at_ms: Cnt,
+
     /// 0 = nothing to log.
     pub log_cod_at_ms: Cnt,
 
@@ -355,6 +367,11 @@ impl Flags {
             wake_req: Flag::new(false),
             forgetting: Flag::new(false),
             wake_giveup_active: Flag::new(false),
+            standby: Flag::new(false),
+            standby_woken: Flag::new(false),
+            pair_link: Flag::new(false),
+            release_tries: Cnt::new(0),
+            release_at_ms: Cnt::new(0),
             log_cod_at_ms: Cnt::new(0),
             #[cfg(feature = "debug-cmds")]
             debug_no_flag_fix: Flag::new(false),

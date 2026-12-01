@@ -927,6 +927,7 @@ Axis scaling in `ui/graph.ts` (pure, tested). Stick plots: canvas the same way f
 | `link_problem.kind == "port-busy"` | "COM5 is used by another program" + typical holders | Retry |
 | `link_problem.kind == "no-firmware-answer"` | "The board answers but runs no bridge firmware" | Flash firmware |
 | `esp.firmware_outdated` | "The ESP32 firmware is older than this app" | Flash firmware |
+| no controller, STATUS 0 | "Standby: connect a controller to show up on the Switch" (+ hint). The firmware pages the Switch only while INPUT arrives, and the app sends INPUT only while a controller is open | — |
 | no controller | "No controller: connect the SCUF receiver in PS5 mode, a DualSense or a DualShock 4" (+ hint) | — |
 | STATUS 0 | "ESP32 ready, Switch not connected: press a button on the controller to reconnect" | Pair… |
 | STATUS 1 / pairing | "Discoverable: on the Switch 2 open Controllers › Change Grip/Order, then press L + R" | Cancel |

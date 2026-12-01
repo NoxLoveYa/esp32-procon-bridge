@@ -75,6 +75,7 @@ mod input;
 mod mgr;
 mod send;
 mod sniff;
+mod standby;
 mod state;
 mod status;
 
@@ -86,7 +87,8 @@ use state::{
     Shared,
 };
 
-/// STATUS state 0: idle (starting, failed, or asleep after the Switch asked to disconnect).
+/// STATUS state 0: idle (starting, failed, standby while the PC sends no INPUT, or asleep after the
+/// Switch asked to disconnect).
 pub const STATE_IDLE: u8 = 0;
 /// STATUS state 1: discoverable, waiting to be paired.
 pub const STATE_PAIRING: u8 = 1;

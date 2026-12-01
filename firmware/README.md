@@ -331,10 +331,52 @@ First time (nothing stored in the ESP32), or after a reset of the pairing:
 5. Leave the menu. `STATUS` goes 3 (handshake) then 4 (streaming) and the player light on the
    Switch screen shows player 1.
 
-Next times: switch the Switch 2 on, power the ESP32. It knows the console's address (NVS key
-`host`) and connects to it directly, the same thing a real Pro Controller does when you press a
-button. The console must be awake. If it is not found, the ESP32 retries every 1.5 to 5 s and stays
-connectable, so waking the console and pressing a button on the Scuf is enough.
+Next times: switch the Switch 2 on, start the PC app with a controller connected. The ESP32 knows the
+console's address (NVS key `host`) and, once the app sends INPUT, connects to it directly, the same
+thing a real Pro Controller does when you press a button. The console must be awake. If it is not
+found, the ESP32 retries every 1.5 to 5 s and stays connectable, so waking the console and pressing
+a button on the Scuf is enough. With the app closed the ESP32 stays in standby (next section), however
+long it is powered.
+
+### Standby: the Switch sees the controller only while the app streams
+
+A powered ESP32 must not show up on the Switch as a phantom controller while nobody plays. The firmware
+therefore treats INPUT frames as proof that the PC app is there (PROTOCOL.md, "Firmware behaviour: host
+presence and standby"):
+
+- **Host present** = an INPUT frame arrived within `PROCON_HOST_IDLE_MS` (default 2000 ms; `0` switches the
+  rule off, as in 0.4.0). The app sends INPUT only while a controller is connected and the bridge runs.
+- **Standby** = host absent: no paging, not connectable, not discoverable, STATUS 0. At boot with a stored
+  Switch: LOG `standby: waiting for input from the PC`.
+- First INPUT: LOG `input from the PC: connecting to the Switch`, then the normal reconnect (STATUS 2, 3, 4).
+- No INPUT for 2 s while connected or paging: LOG `standby: no input from the PC for 2 s, Switch link
+  released` (connected) or `..., not paging the Switch`. The link is ended with an HCI Disconnect (no
+  virtual-cable unplug, the bond stays), so the Switch drops the controller and nothing pages it again until
+  INPUT returns. The stuck-link watchdog ignores a link that is being released, so it never counts a strike or
+  restarts the firmware for it; a link that does not drop is released again every second.
+- Pairing mode (COMMAND 0x01) and a pairing link up to its first STATUS 4 ignore the rule.
+- A Switch that went to sleep (subcommand 0x06) still waits for a button press, not for INPUT frames.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Standby: boot, Switch stored, no INPUT
+    [*] --> Pairing: boot, no Switch stored
+    Standby --> Connecting: INPUT (page the Switch)
+    Connecting --> Connected: Switch answers
+    Connected --> Streaming: handshake done
+    Connecting --> Standby: no INPUT for 2 s
+    Connected --> Standby: no INPUT for 2 s (ACL disconnect)
+    Streaming --> Standby: no INPUT for 2 s (ACL disconnect)
+    Streaming --> Asleep: Switch sleeps (sub 0x06)
+    Asleep --> Connecting: INPUT with a button
+    Asleep --> StandbyAsleep: no INPUT for 2 s
+    StandbyAsleep --> Asleep: INPUT
+    Standby --> Pairing: COMMAND 0x01
+    Asleep --> Pairing: COMMAND 0x01
+    Pairing --> Connected: Switch pairs (STATUS 3, 4 with no INPUT too)
+```
+
+STATUS is 0 in Standby, Asleep and StandbyAsleep, 1 in Pairing, 2 in Connecting, 3 and 4 when connected.
 
 ### Switch goes to sleep
 
@@ -518,7 +560,7 @@ Extra COMMAND bytes exist in this build only (send them with `procon_input --com
 
 | COMMAND | Does |
 |---|---|
-| 0x70 | graceful HID disconnect now (the ESP32 pages the Switch again after 1 s) |
+| 0x70 | graceful HID disconnect now (the ESP32 pages the Switch again after 1 s, while the PC streams INPUT) |
 | 0x72 | the same, and no paging for 20 s (tests whether the Switch pages by itself: it did not) |
 | 0x77 | abrupt HCI disconnect of the ACL link, like the Switch's own drops |
 | 0x71 | flips the link between "sniff allowed" and "sniff cleared" every 250 ms for 20 s (power-manager stress) |
@@ -576,6 +618,7 @@ Settings -> Controllers and Accessories) before pairing again, otherwise it may 
 | Input | INPUT frame bytes are copied unchanged (see above for the IMU); no valid INPUT for 100 ms gives neutral: no buttons, sticks centred, gyro 0 and accel (-688, 0, 4038) in all 3 samples (PROTOCOL.md) |
 | Rumble | the 8 rumble bytes of output reports 0x01 and 0x10, sent as `RUMBLE` only when they change (and once after each new connection); the neutral pattern `00 01 40 40 00 01 40 40` is sent at boot and whenever the link drops, a restart or a forget happens |
 | Switch sleep | subcommand 0x06 arg 0 -> disconnect, then idle (state 0) until an INPUT frame with a button pressed arrives; see "Switch goes to sleep" |
+| Host presence | the Switch is paged, and may connect, only while INPUT arrived within `PROCON_HOST_IDLE_MS` (2 s); otherwise standby (state 0, hidden) and a live link is released with an ACL disconnect, bond kept; see "Standby" |
 | UART RX | RX FIFO full threshold 16 bytes and RX timeout 2 symbols (about 22 us) so a frame reaches the RX task right after its last byte; the task blocks for one byte (10 ms timeout), then reads whatever is already buffered without waiting; the driver is installed from the RX task, so its interrupt runs on core 1 |
 | PING / CONFIG | PING is answered with PONG from the RX task the moment the frame is parsed (the clock is read with the TX lock held), before the send task is woken for any INPUT frame of the same serial read; CONFIG is validated, applied, saved to NVS by the manager task, and answered with a LOG line |
 | STATUS | on every state change, on COMMAND 0x02, once a second; byte 1 is the last player-light byte the Switch set |
@@ -584,9 +627,9 @@ Settings -> Controllers and Accessories) before pairing again, otherwise it may 
 | LOG | boot (version, reset reason, settings), Bluetooth setup (sleep disable and TX power results), BD address, class of device, link policy, first 40 subcommands per connection (SPI reads with address), connect/disconnect, ACL disconnect reason code, auth results, link power mode (one line per second, only when the number of sniff entries changed), sniff policy changes of the live link, sniff pause length, input active/neutral, gap back-off steps (`send refused (status S reason R), gap now N ms`, `no refusal for N ms, gap back to N ms`), watchdog lines, `cfg ...` answers |
 | UART | 921600 8N1 on GPIO1/GPIO3. Resyncing parser on `A5 5A` with CRC-8, replays the buffer after a bad candidate so a frame hidden behind a false sync is still found, drops stalled partial frames after 50 ms, survives the boot ROM text |
 | Sniff | sniff is always allowed while the link comes up (a Switch 2 drops a link whose sniff request is refused); with CONFIG key 0x04 = 0 (default) the link is made active once streaming starts and sniff is cleared in Bluedroid's per-peer link policy (`bta_sys_clear_policy`, from the BTC task), with a retry and a raw HCI Exit_Sniff_Mode when BTM does not wake the link; see "Sniff mode" |
-| Stuck-link watchdog | the link is up and fewer than 10 reports were accepted in 1.5 s: repair the HID congested flag and the power-manager state; after 2.5 s drop the ACL link (the normal reconnect follows); after the second such drop without a streaming link in between (or after 4.5 s on one link), restart the firmware. See "Connected but nothing works" |
+| Stuck-link watchdog | the link is up and fewer than 10 reports were accepted in 1.5 s: repair the HID congested flag and the power-manager state; after 2.5 s drop the ACL link (the normal reconnect follows); after the second such drop without a streaming link in between (or after 4.5 s on one link), restart the firmware. See "Connected but nothing works". It sleeps while a link is closing, so a standby release never counts as a strike |
 
-State numbers in `STATUS`: 0 idle (starting, failed, or asleep after the Switch asked to disconnect), 1 discoverable, 2 connecting to the stored
+State numbers in `STATUS`: 0 idle (starting, failed, standby with no INPUT from the PC, or asleep after the Switch asked to disconnect), 1 discoverable, 2 connecting to the stored
 Switch, 3 connected and handshaking, 4 streaming 0x30.
 
 ## Low-latency design

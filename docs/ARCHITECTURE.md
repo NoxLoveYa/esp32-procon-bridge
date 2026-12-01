@@ -157,7 +157,7 @@ The firmware backs the gap off by itself when the stack refuses reports (congest
 | When and how fast Bluetooth reports are sent | `app/crates/procon-fw-core/src/pace.rs` (pure logic, host-tested), `bridge/send.rs` (send decisions), `firmware/src/send.rs` (send task), defaults in `tunables.rs` |
 | Content of a 0x30 / 0x21 report, subcommand replies | `app/crates/procon-fw-core/src/report.rs` |
 | What the Switch reads from the "controller" (colors, calibration, serial) | `app/crates/procon-fw-core/src/spi_image.rs` |
-| Pairing, reconnect, sleep handling, SDP / Class of Device | `app/crates/procon-fw-core/src/bridge/` (decisions), `firmware/src/bt/bluedroid/` (the stack side) |
+| Pairing, reconnect, sleep handling, host presence (standby), SDP / Class of Device | `app/crates/procon-fw-core/src/bridge/` (decisions; `standby.rs` for host presence), `firmware/src/bt/bluedroid/` (the stack side) |
 | Sniff mode / link policy | `app/crates/procon-fw-core/src/bridge/sniff.rs`, `firmware/components/procon_bt_shim` |
 | A new board, or the controllers' boards table | `boards/<id>/board.toml` and `docs/BOARDS.md` |
 | Which controllers are supported and how their reports are read | `docs/CONTROLLERS.md` |

@@ -18,6 +18,7 @@ impl<P: Platform> Bridge<P> {
             QuirkOp::EnforceSniff => self.policy_enforce(),
             QuirkOp::WatchRepair => self.watch_repair(),
             QuirkOp::WatchDisconnect => self.watch_disconnect(),
+            QuirkOp::ReleaseLink => self.release_link_acl(),
             QuirkOp::ResetHidFlags => {
                 if self.flag_fix_on() {
                     self.platform.reset_hid_flags_if_idle();
