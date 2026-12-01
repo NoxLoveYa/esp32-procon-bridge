@@ -43,8 +43,8 @@ What the numbers mean:
 
 ## 1. Flash the firmware, then pair
 
-1. Flash the firmware from the app (Firmware section), or `cd firmware`, then `pio run -t upload` (add
-   `--upload-port COM5` if it does not find the board). If it cannot enter the bootloader, hold BOOT, tap EN,
+1. Flash the firmware from the app (Firmware section, or *Flash from file* with a build folder; building it is in
+   [`firmware/README.md`](../firmware/README.md)). If it cannot enter the bootloader, hold BOOT, tap EN,
    release BOOT, retry.
 2. From `app/`: `HL --port COM5 --pair`. Wait until the board reports `pairing`.
 3. On the Switch 2 open Controllers > Change Grip/Order. The bridge shows the state `streaming` once it is connected. See [`firmware/README.md`](../firmware/README.md) if it does not pair.

@@ -8,6 +8,8 @@ latency, flashes the firmware, and lives in the system tray with autostart. Back
 > **Note (V2):** `pc/` was removed in 0.4; mentions of it in this document describe where the port came from. The
 > golden generators (`app/tools/golden`) and the `golden-drift` job went with it: the JSON files are now frozen
 > fixtures pinned by SHA-256 (see [V2-DESIGN.md](V2-DESIGN.md) section 7 and `app/crates/*/tests/golden/README.md`).
+> The C firmware and its PlatformIO build went in 0.4 too: `firmware/` is now the Rust firmware, and mentions of the C
+> sources, `.pio` folders and `stage-firmware.ps1` below describe the original plan.
 > The body below is the original design and is kept as written.
 
 > Status: implemented. The app is in [`app/`](../app/README.md) (Windows, Tauri 2; no release is published
@@ -70,7 +72,7 @@ From the repo:
 - Firmware images: CI already uploads `bootloader.bin`, `partitions.bin`, `firmware.bin` (artifact
   `esp32dev-firmware`). Flash layout: bootloader 0x1000 (ESP32 classic), partition table 0x8000, `factory`
   app 0x10000 (size 0x180000), NVS 0x9000 (0x6000) holds pairing keys and settings, 4 MB flash, upload
-  speed 460800 (`firmware/platformio.ini`, `firmware/partitions.csv`).
+  speed 460800 (the PlatformIO project file and `partitions.csv` of the C firmware, then; now `boards/esp32-devkit/`).
 - The firmware version is only visible in the boot LOG `procon-bridge x.y.z boot, reset reason n`
   (`firmware/src/main.c`). There is no version query in the protocol.
 - License GPL-3.0 (repo `LICENSE`). Dependencies must be GPL-3.0 compatible (all listed below are MIT,
@@ -737,7 +739,7 @@ Job (`flash-worker` thread):
 3. `write_bins_to_flash(&[Segment::new(0x1000, boot), Segment::new(0x8000, parts),
    Segment::new(0x10000, app)], &mut progress)`. `skip = true` skips segments whose MD5 already matches.
 4. Optional "Erase pairing and settings": `erase_region(0x9000, 0x6000)` first (NVS). Default off: a
-   normal flash keeps the paired Switch and the CONFIG values, like `pio run -t upload`.
+   normal flash keeps the paired Switch and the CONFIG values, like the PlatformIO upload of the time.
 5. Hard reset, then the supervisor reopens the link; the boot LOG `procon-bridge x.y.z boot` confirms
    the version. Mismatch with the manifest → warning.
 6. Progress: `FlashProgress { stage: connecting|erasing|writing|verifying|resetting|done|error,

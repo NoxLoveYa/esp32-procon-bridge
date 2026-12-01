@@ -86,17 +86,16 @@ This is for another ESP32 board: the same chip, another module, USB-UART chip, p
 
    The output is `ok: 2 boards (esp32-devkit, <id>), 1 template`. Any other output is a list of problems,
    one sentence each, with the rule that failed. Fix them and run it again.
-5. **Build the firmware** for the board. The Rust firmware takes the board from an environment variable:
+5. **Build the firmware** for the board. The firmware takes the board from an environment variable (toolchain
+   and build: [firmware/README.md](../firmware/README.md)):
 
    ```
-   cd firmware-rs
+   cd firmware
    PROCON_BOARD=<id> cargo build --release
    ```
 
    The build fails when the board is unknown, when `firmware.crate` is not the crate that builds, or when
-   `firmware.features` differ from the cargo features that are on. (`firmware-rs/` and its README arrive with the
-   Rust firmware, work package WP9 of the [design](V2-DESIGN.md); until then steps 1 to 4 are fully checked and
-   the C firmware builds the `esp32-devkit` board only.)
+   `firmware.features` differ from the cargo features that are on.
 6. **Flash and test on the board.** In the app, use *Flash from file*, then run the short hardware checklist
    below and attach the results to your pull request with the
    [hardware test report](../.github/ISSUE_TEMPLATE/hardware_test_report.yml) form.
@@ -237,10 +236,13 @@ rules to every board and to the template. Each failure is one sentence that name
 | 7 | The link pins are valid GPIOs of the family (for the ESP32: 0 to 39, TX not 34 to 39, none of 6 to 11) |
 | 8 | `firmware.crate` is known and every feature exists in that crate's `Cargo.toml` |
 | 9 | `pins.status_led.gpio` is an output, not a flash pin and not a link pin |
-| 10 | While the C firmware exists, `boards/esp32-devkit/partitions.csv` is the same file as `firmware/partitions.csv` |
+
+(There was a rule 10 while the C firmware existed: its `partitions.csv` had to equal the board's. It ended with the
+C firmware.)
 
 The test suite also checks that the `esp32-devkit` table builds a `partitions.bin` with the SHA-256 of the one
-the shipped C firmware writes, so the flash layout cannot drift unnoticed.
+the C firmware wrote (`a11982a2...e98a`, frozen), and `firmware/scripts/images.sh` checks the same in CI, so the
+flash layout, and with it the pairings in the `nvs` partition, cannot drift unnoticed.
 
 ## 7. The template
 

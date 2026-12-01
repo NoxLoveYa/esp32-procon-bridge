@@ -1,4 +1,4 @@
-# The RUN_TEST(name) cases of the C firmware's Unity suites (firmware/test/**/*.c, run by `pio test -e native`),
+# The RUN_TEST(name) cases of the C firmware's Unity suites (firmware/test/**/*.c, run by the PlatformIO native environment),
 # frozen when the C firmware was removed. Format: <suite file> <test name>, one per line, in suite order.
 # Never edit: the C suites are gone, this list is their record (UNITY_MAP.md maps every row).
 test_frame_parser.c test_crc8_check_value

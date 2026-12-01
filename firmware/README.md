@@ -23,7 +23,7 @@ design is [docs/V2-DESIGN.md](../docs/V2-DESIGN.md) part A.
 > reconnects to the bonded console after a reset or a drop, and holds the link at 125 reports a second with none
 > refused for 5 minutes at a time. Nothing else is verified there (input accuracy and gyro in a game, long play,
 > sleep and wake). That list was first measured on the C firmware; the Rust firmware is held to it by the hardware
-> parity checklist (V2-DESIGN 3.12.4, results in [docs/PARITY.md](../docs/PARITY.md)),
+> parity checklist (V2-DESIGN 3.12.4, results in `docs/PARITY.md`),
 > [HW-PARITY-INPUTS.md](HW-PARITY-INPUTS.md) says what to watch for. Hardware test results are welcome (see
 > [`../docs/LATENCY.md`](../docs/LATENCY.md) and [`../CONTRIBUTING.md`](../CONTRIBUTING.md)). Read "Known limitations"
 > before trusting any behaviour on a real console.

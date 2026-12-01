@@ -1,6 +1,6 @@
 # Unity to Rust test map
 
-Every case of the C firmware's Unity suites (`firmware/test/**`, run by `pio test -e native`; the C firmware was removed in
+Every case of the C firmware's Unity suites (`firmware/test/**`, the Unity suites of the PlatformIO native environment; the C firmware was removed in
 0.4.0 and its cases are frozen in `tests/unity_tests.txt`) next to the Rust test that ports it (docs/V2-DESIGN.md 3.12.1). A Rust test keeps the Unity name in snake case without the `test_` prefix, in the
 module named in the table. Asserted values are copied from the C test, never recomputed.
 

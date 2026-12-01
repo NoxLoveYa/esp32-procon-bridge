@@ -30,7 +30,7 @@ The app embeds a firmware bundle from `app/src-tauri/firmware/` (not tracked by 
 example of the `firmware-flash` crate, which replaced `app/scripts/stage-firmware.ps1`:
 
 ```
-firmware-<board>-c/              one folder per board and implementation (the CI artifacts)
+firmware-<board>/                one folder per board (the CI artifacts; `firmware/out/<board>` of images.sh is the same)
   bootloader.bin  partitions.bin  firmware.bin  build.json
         │  cargo run -p firmware-flash --example stage -- --from <artifacts> --to src-tauri/firmware
         ▼
@@ -39,12 +39,14 @@ src-tauri/firmware/
   esp32-devkit/bootloader.bin  partitions.bin  firmware.bin
 ```
 
-- `build.json` is written by the build job (`firmware-build` in `ci.yml`, `firmware` in `release.yml`):
-  `board`, `version` (`FW_VERSION`), `git`, `impl` (`c` or `rust`), `protocol`, and the file sizes. The CI artifact
-  of the C firmware is `firmware-esp32-devkit-c`.
+- `build.json` is written by `firmware/scripts/images.sh` (run by the job `firmware-rs-build` in `ci.yml` and the job
+  `firmware` in `release.yml`): `board`, `version` (the version of `firmware/Cargo.toml`), `git`, `impl` (`rust`),
+  `protocol`, and the file sizes. The CI artifact of a board is `firmware-<board>` (and `firmware-<board>-debug-log`,
+  never bundled). Up to 0.3.0 the firmware was C and `impl` was `c` (artifact `firmware-esp32-devkit-c`).
 - `stage` checks every build against the layout of its board (`boards/<id>/`, crate `procon-boards`: bootloader,
   partition table and app offsets, partition sizes, the protected `nvs` and `phy_init`), refuses a mix of versions or
-  of C and Rust firmware (`--impl c|rust` picks one), skips debug builds, writes the bundle and verifies it.
+  of implementations (`--impl rust|c` picks one, `rust` by default), skips debug builds, writes the bundle and
+  verifies it.
 - `--check` verifies an existing bundle and writes nothing: `cargo run -p firmware-flash --example stage -- --to
   src-tauri/firmware --check` prints `bundle ok: 1 board`.
 - The manifest never chooses an offset. The app checks every segment against the board's layout when it reads the
@@ -94,7 +96,9 @@ src-tauri/firmware/
 The same steps as the `app-windows` job, from `app/`:
 
 ```powershell
-cargo run -p firmware-flash --example stage -- --pio ..\firmware\.pio\build\esp32dev    # after: cd ..\firmware; pio run -e esp32dev
+# after building the firmware (firmware/README.md; on Windows with a short CARGO_TARGET_DIR, then
+# `bash scripts/images.sh --target-dir <that dir> -- --locked` in firmware/, which writes firmware\out\esp32-devkit):
+cargo run -p firmware-flash --example stage -- --from ..\firmware\out
 npm ci
 npm run tauri build         # target\release\procon-bridge.exe, target\release\bundle\nsis\Procon Bridge_<version>_x64-setup.exe
 npm run portable            # target\release\bundle\portable\Procon-Bridge-<version>-portable.zip
@@ -110,14 +114,12 @@ A local build is not byte-for-byte the CI build; only the CI build is released.
 |---|---|---|
 | `lint` | Ubuntu | `ruff check tools --select E9,F` (syntax errors and unused or undefined names only) on `tools/` |
 | `docs-links` | Ubuntu | `python -I tools/check_md_links.py`: every relative link and `#anchor` in every `.md` file resolves |
-| `firmware-tests` | Ubuntu | `pio test -e native` |
-| `firmware-build` | Ubuntu | `pio run -e esp32dev`, writes `build.json` next to the images, uploads the artifact `firmware-esp32-devkit-c` |
+| `boards` | Ubuntu | validates `boards/` (`procon-boards check`), prints the build matrix of the boards CI builds, clippy and tests of `procon-boards` |
 | `app-version` | Ubuntu | `node scripts/version.mjs check`: one version in all five places |
-| `app-rust` | Ubuntu, Windows | `cargo fmt --all --check`, clippy with `-D warnings` and `cargo test` for `procon-protocol`, `bridge-core`, `firmware-flash` (all with `--locked`), then the release-mode `imu_drift` and `no_alloc` tests. The `golden_frozen` tests of `procon-protocol` and `bridge-core` fail when a golden fixture is edited |
+| `app-rust` | Ubuntu, Windows | `cargo fmt --all --check`, clippy with `-D warnings` and `cargo test` for `procon-protocol`, `procon-fw-core`, `bridge-core`, `firmware-flash` (all with `--locked`), a `no_std` build of `procon-protocol` and `procon-fw-core` for `thumbv7em-none-eabihf` (Ubuntu), then the release-mode `imu_drift` and `no_alloc` tests. The `golden_frozen` tests of the three crates fail when a golden fixture is edited; `c_frozen` and `unity_map_complete` of `procon-fw-core` need no C compiler |
 | `app-frontend` | Ubuntu | `npm ci`, `typecheck`, `test`, `build` |
-| `firmware-rs-build` | Ubuntu, needs `boards`, `firmware-build` | the Rust firmware, one run per board (experimental, not bundled in the app): the sdkconfig checks (`check_sdkconfig.py`, and `--generated` against the C firmware's generated sdkconfig), build, clippy, fmt, `images.sh`, the debug-log build and images, then prunes stale IDF builds before the cache is saved. About 30 minutes cold, a few warm |
-| `app-stage-rust` | Ubuntu, needs `firmware-build`, `firmware-rs-build` | `stage --impl rust` into a temporary folder, then `stage --check` on it. Its own job so that the Rust build never delays `app-windows` |
-| `app-windows` | Windows, needs `firmware-build` | stage the firmware artifacts with the `stage` example (see "Staging the firmware bundle"), `npm ci`, `npm run build`, clippy and `cargo test` for the whole workspace, the headless timing smoke (allowed to fail), `npm run tauri build`, `npm run portable`, uploads the artifact `procon-bridge-windows` |
+| `firmware-rs-build` | Ubuntu, needs `boards` | the firmware, one run per board: the `unsafe` check, build, clippy, fmt, `images.sh` (the frozen `partitions.bin` hash, the image header, the size limits, the bootloader's IDF version), the debug-log build and images, the build-script checks, then prunes stale IDF builds before the cache is saved. Artifacts `firmware-<board>` and `firmware-<board>-debug-log`. About 30 minutes cold, a few warm. (The name is from when the Rust firmware lived in `firmware-rs/`.) |
+| `app-windows` | Windows, needs `firmware-rs-build` | stage the firmware artifacts with the `stage` example and check the bundle (`manifest.json` must say `impl: rust`; see "Staging the firmware bundle"), `npm ci`, `npm run build`, clippy and `cargo test` for the whole workspace, the headless timing smoke (allowed to fail), `npm run tauri build`, `npm run portable`, uploads the artifact `procon-bridge-windows` |
 
 `src-tauri` is only compiled on Windows: it needs the built `dist/` and the Windows SDK. The Linux leg of
 `app-rust` therefore covers the pure crates, and is also the first run of `bridge-core`'s Linux link and the
@@ -152,7 +154,7 @@ installer's behaviour does not change.
 - The installer, a portable copy and a `tauri dev` run share the identifier, so they share settings, and only one
   of them should hold the controller and the COM port at a time. Release builds allow one running instance.
 - The firmware version shown in the app is the one in the bundled `manifest.json`
-  (`FW_VERSION` of `firmware/src/main.c`, through `build.json`); it is independent of the app version. Bump `FW_VERSION` when the
+  (the `version` of `firmware/Cargo.toml`, through `build.json`); it is independent of the app version. Bump it when the
   firmware changes.
 - Dependabot opens weekly pull requests for Cargo and npm (`/app`), pip and the Actions used here. `espflash` is
   pinned (`=4.7.0`) on purpose and ignored by it.
@@ -175,7 +177,7 @@ the WebView2 debug port and `__TAURI_INTERNALS__` (no input to the desktop).
 
 | WP10 step | Result | Evidence |
 |---|---|---|
-| Firmware build | pass | `pio run -e esp32dev` SUCCESS; staged; `npm run tauri build` finished |
+| Firmware build | pass | the PlatformIO build of the C firmware (0.2.0 then) succeeded; staged; `npm run tauri build` finished |
 | Flash with the flash crate (`flash_cli`) | pass | a variant build (default gap 7) was written for real: 3 segments erased, written, verified at 460800 baud, `done`; the NVS range `0x9000..0xf000` was listed as kept; the boot LOG then read `procon-bridge 0.2.0 boot, reset reason 1`, `settings: gap=7 ...`, `reconnect to stored host 48:F1:EB:24:BE:F7`, and the ESP32 was streaming (state 4, player LED 1) 3 s after the reset. Flashing the build that was already on the chip skipped all three segments ("unchanged, skipped") and ended `done` |
 | Flash with the app's `flash_firmware` (bundled image) | pass | `{source:"bundled", erase_nvs:false}` resolved ok; progress events `connecting`, `writing` (to 604720 of 604720 bytes), `verifying`, `resetting`, `done` ("Firmware 0.2.0 written"); the app reopened the port by itself, the ESP32 reconnected to the Switch (states 2, 3, 4, LED 1) and `streaming 0x30: min gap 6 ms` followed; the pairing survived |
 | Headless against the ESP32 | pass | reconnect then streaming, 125 reports/s, 0 refused, sniff 0.0 ms; numbers in [LATENCY.md](LATENCY.md#app-vs-python-measured-dev-pc-2026-12-01) |

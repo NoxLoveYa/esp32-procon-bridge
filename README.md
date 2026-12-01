@@ -17,8 +17,9 @@ controller and the latency live, applies the ESP32 settings, flashes the firmwar
 tray. A command-line runner of the same bridge ships as a cargo example (see
 [Command line](#command-line)).
 
-> **Status: experimental.** The app and the firmware are unit tested on a host (Rust and front-end tests for
-> the app, 137 C test cases for the firmware) and the firmware builds, but **the full
+> **Status: experimental.** The app and the firmware logic are unit tested on a host (Rust and front-end tests for
+> the app; for the firmware, the ported cases of the former C test suites and a simulation of the whole state
+> machine) and the firmware builds, but **the full
 > chain has not been verified on a real Switch 2 yet.** Switch 2 compatibility of the ESP32 Bluetooth stack
 > is unproven, and every latency figure below that involves the console is a prediction, not a measurement.
 > **Help wanted:** if you have an ESP32 and a Switch 2, please run the
@@ -67,8 +68,8 @@ answers the Switch's handshake and sends 0x30 input reports at a rate set at run
 
 2. **Flash the firmware.** Plug in the ESP32 and the controller and start the app. A board without the bridge
    firmware shows a banner; open **Firmware** and click **Flash bundled firmware**. The images are inside the
-   app, so you need no PlatformIO. (Building the firmware yourself: `cd firmware`, `pio run -t upload`, see
-   [firmware/README.md](firmware/README.md).)
+   app, so you need no toolchain. (Building the firmware yourself: Rust and the esp toolchain, `cd firmware`,
+   `cargo build --release`, see [firmware/README.md](firmware/README.md).)
 
 3. **Pair with the Switch 2** (first time only). On the Switch 2 open
    **HOME -> Controllers -> Change Grip/Order** and leave it open, click **Pair** in the app, and when the
@@ -130,8 +131,7 @@ figure is the 240 fps camera test in [docs/LATENCY.md](docs/LATENCY.md).
 | [docs/RELEASE.md](docs/RELEASE.md) | How a release is built and published, CI jobs, the unsigned installer |
 | [docs/CONTROLLERS.md](docs/CONTROLLERS.md) | Supported controllers, button map, gyro conversion, rumble, troubleshooting an unknown adapter |
 | [docs/BOARDS.md](docs/BOARDS.md) | Supported boards, the board file format, how to add a board |
-| [firmware/README.md](firmware/README.md) | ESP32 firmware (C, the shipped one): build, flash, pairing, behaviour, known limitations |
-| [firmware-rs/README.md](firmware-rs/README.md) | The experimental Rust firmware: same behaviour on the same Bluetooth stack, not shipped yet (the C firmware stays the release until the hardware parity run passes) |
+| [firmware/README.md](firmware/README.md) | ESP32 firmware (Rust on ESP-IDF, with a small C shim for Bluedroid): build, flash, pairing, behaviour, known limitations |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, data flow, threads, timing budget, where to change what |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | Serial contract between the two halves |
 | [docs/LATENCY.md](docs/LATENCY.md) | Hardware test plan and results table |

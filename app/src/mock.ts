@@ -1097,7 +1097,7 @@ export class MockBackend {
       case "detect_board":
         if (this.flashing) throw "A flash is running: wait for it to finish.";
         return this.startDetect();
-      case "pick_firmware": return "C:\\Users\\you\\procon\\firmware\\.pio\\build\\esp32dev";
+      case "pick_firmware": return "C:\\Users\\you\\procon\\firmware\\out\\esp32-devkit";
       case "flash_firmware": {
         if (this.flashing) throw "A flash is already running.";
         return this.startFlash(args.erase_nvs === true);
