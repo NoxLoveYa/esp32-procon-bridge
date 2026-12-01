@@ -22,10 +22,10 @@ void test_defaults_come_from_config_h(void)
     TEST_ASSERT_EQUAL_UINT8(PROCON_CFG_GYRO_MODE, c.gyro_mode);
     TEST_ASSERT_EQUAL_UINT8(PROCON_CFG_ALLOW_SNIFF, c.allow_sniff);
     /* the documented defaults (PROTOCOL.md / the brief) */
-    TEST_ASSERT_EQUAL_UINT16(8, c.min_gap_ms);
+    TEST_ASSERT_EQUAL_UINT16(6, c.min_gap_ms);
     TEST_ASSERT_EQUAL_UINT8(1, c.send_mode);
     TEST_ASSERT_EQUAL_UINT8(2, c.gyro_mode);
-    TEST_ASSERT_EQUAL_UINT8(1, c.allow_sniff);
+    TEST_ASSERT_EQUAL_UINT8(0, c.allow_sniff);
     /* and every default is itself in range */
     TEST_ASSERT_TRUE(rtcfg_valid(PROTO_CFG_MIN_GAP, c.min_gap_ms));
     TEST_ASSERT_TRUE(rtcfg_valid(PROTO_CFG_SEND_MODE, c.send_mode));
@@ -120,7 +120,7 @@ void test_get_reads_back_each_key(void)
     TEST_ASSERT_TRUE(rtcfg_get(&c, PROTO_CFG_GYRO_MODE, &v));
     TEST_ASSERT_EQUAL_UINT16(2, v);
     TEST_ASSERT_TRUE(rtcfg_get(&c, PROTO_CFG_ALLOW_SNIFF, &v));
-    TEST_ASSERT_EQUAL_UINT16(1, v);
+    TEST_ASSERT_EQUAL_UINT16(0, v);
     v = 7;
     TEST_ASSERT_FALSE(rtcfg_get(&c, PROTO_CFG_RESET, &v));
     TEST_ASSERT_FALSE(rtcfg_get(&c, 0x09, &v));

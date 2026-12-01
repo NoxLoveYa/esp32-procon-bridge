@@ -15,12 +15,14 @@
 #include "bt_hid.h"
 
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "bridge_stats.h"
 #include "bt_btc.h"
 #include "config.h"
+#include "debug_log.h"
 #include "esp_bt.h"
 #include "esp_bt_device.h"
 #include "esp_bt_main.h"
@@ -35,6 +37,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "link.h"
+#include "link_watch.h"
 #include "nvs.h"
 #include "pace.h"
 #include "pro_report.h"
@@ -49,6 +52,7 @@
 #define CONNECT_STUCK_MS 12000
 #define BUSY_FAILS_BEFORE_RESTART 5
 #define FORGET_TIMEOUT_MS 3000
+#define SNIFF_ENFORCE_MS 400 /* retry of a sniff refusal that did not wake the link */
 /* A button press wakes the idle firmware into reconnecting; with no link after this long it idles again. */
 #define WAKE_GIVEUP_MS 30000
 
@@ -128,6 +132,27 @@ static volatile uint32_t s_pause_start_ms;
  * it (settings_allow_sniff() == 0). Both are touched in the BTC task only (hidd_cb, bt_btc_run). */
 static uint8_t s_link_addr[6];
 static bool s_peer_sniff_cleared;
+/* mgr_task: next time to clear the link policy again while the link is in sniff although refused. */
+static uint32_t s_sniff_enforce_ms;
+static uint32_t s_sniff_enforce_tries;
+
+/* Stuck-link watchdog (mgr_task): accepted 0x30 reports since boot (written in the BTC task) and the
+ * connection counter that starts a new watch spell. */
+static link_watch_t s_watch;
+static volatile uint32_t s_accepted_total;
+static volatile uint32_t s_last_refusal; /* status << 16 | reason << 8 | report type of the last refused send */
+static volatile uint32_t s_conn_epoch;
+static uint32_t s_watch_epoch;
+static volatile uint8_t s_watch_strikes; /* watchdog disconnects since the last time streaming ran */
+#define WATCH_STRIKES_BEFORE_RESTART 2
+
+#if PROCON_DEBUG_LOG
+/* COMMAND 0x76 (debug build): switch the stale-flag fixes off, to reproduce the bug they cure. */
+static volatile bool s_debug_no_flag_fix;
+#define FLAG_FIX_ON() (!s_debug_no_flag_fix)
+#else
+#define FLAG_FIX_ON() true
+#endif
 
 /* connect bookkeeping (mgr_task, with flags set from callbacks) */
 static volatile bool s_connect_inflight;
@@ -161,6 +186,7 @@ static volatile uint32_t s_last_sent_us;
 static volatile uint32_t s_prev_sent_us;
 
 static volatile uint32_t s_log_cod_at_ms; /* 0 = nothing to log */
+static uint32_t s_cod_rescan_at_ms;       /* mgr_task only; 0 = none */
 
 static TaskHandle_t s_mgr_task;
 static TaskHandle_t s_send_task;
@@ -432,6 +458,7 @@ static send_done_t on_send_complete(uint8_t report_id, bool ok)
     if (d.is_stream) {
         if (ok) {
             stats_on_accepted(&s_stats);
+            s_accepted_total++;
         } else {
             stats_on_refused(&s_stats);
         }
@@ -448,6 +475,8 @@ static void send_timer_cb(void *arg)
     (void)arg;
     xTaskNotify(s_send_task, NOTIFY_TIMER, eSetBits);
 }
+
+static void policy_changed_cb(void *arg);
 
 /* Which cadence the send task follows; the fixed-tick anchor restarts when it changes. */
 enum { PHASE_NONE, PHASE_HANDSHAKE, PHASE_FIXED, PHASE_ON_ARRIVAL };
@@ -601,7 +630,13 @@ static void send_task(void *arg)
 
         if (ready && !s_streaming && s_connected && !s_closing) {
             s_streaming = true;
+            s_watch_strikes = 0;
+            s_sniff_enforce_ms = now_ms() + SNIFF_ENFORCE_MS;
+            s_sniff_enforce_tries = 0;
             set_state(PROTO_STATE_STREAMING);
+            if (settings_allow_sniff() == 0 && !bt_btc_run(policy_changed_cb, NULL)) {
+                link_logf("sniff policy change not queued");
+            }
             link_logf("handshake done, streaming 0x30: min gap %u ms, mode %u", (unsigned)s_gap_ms,
                       (unsigned)settings_send_mode());
         }
@@ -644,7 +679,8 @@ static void note_send_result(bool ok, const send_done_t *d)
     gap = s_backoff.gap_ms;
     portEXIT_CRITICAL(&s_pace_lock);
     if (doubled) {
-        link_logf("send refused, gap now %u ms", (unsigned)gap);
+        link_logf("send refused (status %u reason %u), gap now %u ms", (unsigned)(s_last_refusal >> 16),
+                  (unsigned)((s_last_refusal >> 8) & 0xFF), (unsigned)gap);
     }
 }
 
@@ -657,10 +693,12 @@ static void note_send_result(bool ok, const send_done_t *d)
  * apply_peer_sniff_policy). BTC task only. */
 static void apply_default_link_policy(void)
 {
-    uint16_t policy = settings_allow_sniff() ? PROCON_LINK_POLICY_DEFAULT : PROCON_LINK_POLICY_NO_SNIFF;
-    bt_btc_set_default_policy(policy);
-    link_logf("link policy 0x%04X: sniff %s from the next connection", (unsigned)policy,
-              settings_allow_sniff() ? "allowed" : "refused");
+    /* Always allowed at link set-up: a Switch 2 whose sniff request is refused while the link comes
+     * up terminates it (HCI reason 0x13, about 100 ms after the HID channels open, measured). With
+     * key 0x04 = 0 sniff is refused later, on the live link, once streaming runs (see
+     * apply_peer_sniff_policy), which the Switch tolerates. */
+    bt_btc_set_default_policy(PROCON_LINK_POLICY_DEFAULT);
+    link_logf("link policy 0x%04X: sniff allowed while the link comes up", (unsigned)PROCON_LINK_POLICY_DEFAULT);
 }
 
 /* The default policy above never reaches BTA: Bluedroid's HID power manager decides from BTA's own
@@ -672,7 +710,8 @@ static void apply_peer_sniff_policy(void)
     if (!s_connected) {
         return;
     }
-    bool want_cleared = settings_allow_sniff() == 0;
+    /* Refused only once streaming runs: see apply_default_link_policy. */
+    bool want_cleared = settings_allow_sniff() == 0 && s_streaming;
     if (want_cleared == s_peer_sniff_cleared) {
         return;
     }
@@ -680,6 +719,26 @@ static void apply_peer_sniff_policy(void)
     s_peer_sniff_cleared = want_cleared;
     link_logf("sniff %s on this link (key 0x04 = %u)", want_cleared ? "cleared in the link policy" : "allowed again",
               (unsigned)settings_allow_sniff());
+}
+
+/* The clear above sometimes does not wake the link (measured: the second connection of a run stayed
+ * in sniff although the policy was cleared, the first one woke up): BTA decides from its own power
+ * state. mgr_task calls this while the link is in sniff although sniff is refused: clear again. */
+static void policy_enforce_cb(void *arg)
+{
+    (void)arg;
+    bt_btc_pm_t pm;
+    if (bt_btc_pm_state(s_link_addr, &pm)) {
+        link_logf("pm: acl 0x%X state 0x%02X interval %u, power command pending on 0x%X", (unsigned)pm.acl_handle,
+                  (unsigned)pm.state, (unsigned)pm.interval, (unsigned)pm.pend_handle);
+    } else {
+        link_logf("pm: no ACL record, pending on 0x%X", (unsigned)pm.pend_handle);
+    }
+    s_peer_sniff_cleared = false;
+    apply_peer_sniff_policy();
+    if (!bt_btc_force_active(s_link_addr)) {
+        link_logf("exit sniff command not sent");
+    }
 }
 
 /* Key 0x04 changed (CONFIG, RX task): hop to the BTC task and apply it to the default policy and
@@ -697,10 +756,16 @@ static void enter_pairing(void)
 {
     s_connect_inflight = false;
     set_state(PROTO_STATE_DISCOVER);
-    /* LIMITED discoverable on purpose: Bluedroid then keeps the CoD service bit 0x2000 set
-     * (CoD 0x002508), which the Switch 2 needs to page us; GENERAL would clear it. In this
-     * mode Bluedroid answers both the limited and the general inquiry access code. */
-    esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_LIMITED_DISCOVERABLE);
+    /* GENERAL discoverable, not limited. Bluedroid's limited mode writes two inquiry access codes
+     * (LIAC then GIAC) with HCI Write Current IAC LAP, but the ESP32 controller supports exactly one
+     * (HCI Read Number of Supported IAC = 1) and keeps only the first, the LIAC: a general inquiry
+     * (Windows, phones, the Switch's own scan) then never gets an answer and the device is invisible.
+     * The CoD's limited-discoverable bit (0x2000, CoD 0x002508, which the Switch 2 needs) is put in
+     * by enforce_cod() instead: Bluedroid clears it whenever the mode is not "limited". */
+    esp_err_t scan_err = esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE);
+    if (scan_err != ESP_OK) {
+        link_logf("set_scan_mode(general discoverable) failed 0x%x", (unsigned)scan_err);
+    }
     s_log_cod_at_ms = now_ms() + 500;
     link_logf("pairing: discoverable as '%s' (open Change Grip/Order on the Switch)", PROCON_DEVICE_NAME);
 }
@@ -759,6 +824,7 @@ static void on_connected(const uint8_t *addr)
     portEXIT_CRITICAL(&s_stats_lock);
     s_wake_giveup_active = false;
     s_hold_until_ms = now_ms() + PROCON_FIRST_REPORT_DELAY_MS;
+    s_conn_epoch++;
 
     if (!s_have_host || memcmp(s_host, addr, 6) != 0) {
         memcpy((void *)s_host, addr, 6);
@@ -783,6 +849,7 @@ static void on_disconnected(void)
 {
     bool was_connected = s_connected;
     bool was_inflight = s_connect_inflight;
+    debug_log_trace(true);
     s_connected = false;
     s_streaming = false;
     s_connect_inflight = false;
@@ -951,6 +1018,10 @@ static void hidd_cb(esp_hidd_cb_event_t event, esp_hidd_cb_param_t *param)
         }
         if (param->open.status == ESP_HIDD_SUCCESS && param->open.conn_status == ESP_HIDD_CONN_STATE_CONNECTED) {
             on_connected(param->open.bd_addr);
+            /* A flag the stack kept from the previous link would refuse every send (bt_btc.c). */
+            if (FLAG_FIX_ON() && bt_btc_hid_clear_congested()) {
+                link_logf("hid: stale congested flag cleared at connect");
+            }
             /* The link and BTA's record of it exist now: clear sniff there when it is refused
              * (settings_allow_sniff() == 0). Here, in the BTC task, never from core 1. */
             apply_peer_sniff_policy();
@@ -972,6 +1043,9 @@ static void hidd_cb(esp_hidd_cb_event_t event, esp_hidd_cb_param_t *param)
     case ESP_HIDD_CLOSE_EVT:
         s_closing = true; /* the link is going or gone: stop the stream before anything else */
         if (param->close.conn_status == ESP_HIDD_CONN_STATE_DISCONNECTED) {
+            if (FLAG_FIX_ON()) {
+                bt_btc_hid_reset_flags_if_idle(); /* the next connection is ours: start from clean flags */
+            }
             on_disconnected();
         }
         break;
@@ -981,6 +1055,10 @@ static void hidd_cb(esp_hidd_cb_event_t event, esp_hidd_cb_param_t *param)
          * (BUSY, not initialised) reports report_type 0 instead of INPUT, so the timing queue is
          * advanced for every event; only INPUT events drive the back-off, as before. */
         bool ok = param->send_report.status == ESP_HIDD_SUCCESS;
+        if (!ok) {
+            s_last_refusal = ((uint32_t)param->send_report.status << 16) | ((uint32_t)param->send_report.reason << 8) |
+                             (uint32_t)param->send_report.report_type;
+        }
         send_done_t done = on_send_complete(param->send_report.report_id, ok);
         if (param->send_report.report_type == ESP_HIDD_REPORT_TYPE_INPUT && s_connected) {
             note_send_result(ok, &done);
@@ -1094,6 +1172,17 @@ static void gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param)
         break;
     }
 
+    case ESP_BT_GAP_ACL_CONN_CMPL_STAT_EVT:
+        /* A bonded Switch that reconnects authenticates us with the stored key; mark that link like a
+         * fresh pairing (the SSP case is handled by the BTM hook, bt_btc.c) so the stack does not
+         * re-authenticate before the control channel. Only the stored host: a stranger keeps the
+         * stack's full check. */
+        if (param->acl_conn_cmpl_stat.stat == ESP_BT_STATUS_SUCCESS && s_have_host &&
+            memcmp(param->acl_conn_cmpl_stat.bda, s_host, 6) == 0) {
+            bt_btc_mark_peer_authenticated(param->acl_conn_cmpl_stat.bda);
+        }
+        break;
+
     case ESP_BT_GAP_ACL_DISCONN_CMPL_STAT_EVT:
         link_logf("acl disconnected, reason 0x%02X", (unsigned)param->acl_disconn_cmpl_stat.reason);
         break;
@@ -1166,17 +1255,239 @@ static void start_forget(uint32_t t)
     }
 }
 
+/* The stack's own view of the scan state (BTM layer), for the PC log. */
+static void log_visibility(void)
+{
+    bt_btc_visibility_t v;
+    bt_btc_read_visibility(&v);
+    const uint8_t *a = esp_bt_dev_get_address();
+    link_logf("bd addr %02X:%02X:%02X:%02X:%02X:%02X", a[0], a[1], a[2], a[3], a[4], a[5]);
+    link_logf("btm: disc %u inq %u/%u conn %u page %u/%u cod 0x%06X", (unsigned)v.disc_mode, (unsigned)v.inq_window,
+              (unsigned)v.inq_interval, (unsigned)v.conn_mode, (unsigned)v.page_window, (unsigned)v.page_interval,
+              (unsigned)v.cod);
+}
+
+static void hci_probe_cb(uint16_t opcode, uint8_t status, const uint8_t *p, uint8_t len)
+{
+    char hex[3 * 12 + 1];
+    size_t n = 0;
+    for (uint8_t i = 0; i < len && i < 12; i++) {
+        n += (size_t)snprintf(hex + n, sizeof(hex) - n, "%02X ", p[i]);
+    }
+    hex[n] = '\0';
+    link_logf("hci 0x%04X status 0x%02X: %s", (unsigned)opcode, (unsigned)status, hex);
+}
+
+/* Ask the controller itself (raw HCI reads) what it is doing: BTM's own view says only what was
+ * requested. Answers arrive as LOG lines `hci 0xOPCODE status 0x00: params`:
+ *   0x0C19 Read Scan Enable (bit 0 inquiry scan, bit 1 page scan; 03 = both)
+ *   0x0C38 Read Number of Supported IAC (the ESP32 answers 1)
+ *   0x0C39 Read Current IAC LAP (count, then 3-byte LAPs LSB first: 33 8B 9E = GIAC, 00 8B 9E = LIAC)
+ *   0x0C23 Read Class of Device (3 bytes, LSB first: 08 25 00 = 0x002508) */
+static void probe_controller(void)
+{
+    static const uint16_t reads[] = {0x0C19, 0x0C38, 0x0C39, 0x0C23};
+    for (size_t i = 0; i < sizeof(reads) / sizeof(reads[0]); i++) {
+        if (!bt_btc_hci_command(reads[i], NULL, 0, hci_probe_cb)) {
+            link_logf("hci probe 0x%04X not sent", (unsigned)reads[i]);
+        }
+        vTaskDelay(pdMS_TO_TICKS(40));
+    }
+}
+
+/* Bluedroid's BTM_SetDiscoverability sets or clears the limited-discoverable bit of the CoD to match
+ * the requested mode, every time the mode changes (btm_inq.c:243-260). Everything here but "limited"
+ * therefore drops 0x2000 from our CoD. Put it back: the BTM copy is compared and, when it differs,
+ * rewritten (HCI Write Class of Device). Polled by mgr_task, because the mode change itself runs
+ * asynchronously in the BTU task and a rewrite right after set_scan_mode could come too early. */
+static void enforce_cod(void)
+{
+    static bool announced;
+    bt_btc_visibility_t v;
+    bt_btc_read_visibility(&v);
+    if (v.cod == PROCON_COD_VALUE) {
+        return;
+    }
+    esp_bt_cod_t cod = {
+        .service = PROCON_COD_SERVICE,
+        .major = PROCON_COD_MAJOR,
+        .minor = PROCON_COD_MINOR,
+    };
+    esp_err_t err = esp_bt_gap_set_cod(cod, ESP_BT_INIT_COD);
+    if (!announced || err != ESP_OK) {
+        announced = true; /* the first fix and any failure only: the mode changes would flood the log */
+        link_logf("cod 0x%06X -> 0x%06X (rc 0x%x)", (unsigned)v.cod, (unsigned)PROCON_COD_VALUE, (unsigned)err);
+    }
+    s_cod_rescan_at_ms = now_ms() + 150;
+}
+
+/* The controller copies the CoD into its inquiry responses (and FHS) when scanning goes from off to
+ * on; a CoD written while it is scanning shows only after the next off -> on (measured: the PC read
+ * 0x000508 until scan enable was cycled, then 0x002508). So after enforce_cod() rewrote the CoD, cycle
+ * the scan enable (HCI Write Scan Enable, 0 then the value BTM holds). Both commands are queued in
+ * order, the gap with scanning off is a few ms. */
+static void relatch_scan_enable(void)
+{
+    bt_btc_visibility_t v;
+    bt_btc_read_visibility(&v);
+    uint8_t scan = (uint8_t)((v.disc_mode ? 0x01 : 0x00) | (v.conn_mode ? 0x02 : 0x00));
+    if (scan == 0) {
+        return; /* not scanning: the next off -> on takes the CoD */
+    }
+    uint8_t off = 0;
+    if (!bt_btc_hci_command(0x0C1A, &off, 1, NULL) || !bt_btc_hci_command(0x0C1A, &scan, 1, NULL)) {
+        link_logf("scan enable cycle not sent");
+    }
+}
+
+static void hid_flags_cb(void *arg)
+{
+    (void)arg;
+    if (FLAG_FIX_ON()) {
+        bt_btc_hid_reset_flags_if_idle();
+    }
+}
+
 static void do_connect(uint32_t t)
 {
     s_connect_inflight = true;
     s_connect_start_ms = t;
     uint8_t host[6];
     memcpy(host, (const void *)s_host, 6);
+    /* Queued ahead of the connect request in the BTC task: the connection starts with clean flags. */
+    bt_btc_run(hid_flags_cb, NULL);
     esp_err_t err = esp_bt_hid_device_connect(host);
     if (err != ESP_OK) {
         s_connect_inflight = false;
         s_connect_fails++;
         s_next_connect_ms = t + retry_delay_ms(s_connect_fails);
+    }
+}
+
+/* ---- stuck-link watchdog (link_watch.h) ---- */
+
+static void watch_repair_cb(void *arg)
+{
+    (void)arg;
+    bt_btc_pm_t pm = {0};
+    bool known = bt_btc_pm_state(s_link_addr, &pm);
+    bt_btc_hid_t hid;
+    bt_btc_hid_state(&hid);
+    bool stale = bt_btc_pm_repair(s_link_addr);
+    bool congested = bt_btc_hid_clear_congested();
+    uint32_t r = s_last_refusal;
+    link_logf("watchdog: link stuck, repair: HID congested flag %s, power manager %s (state 0x%02X, interval %u, "
+              "command pending on 0x%X); last refusal status %u reason %u type %u",
+              congested ? "was set, cleared" : "clear", stale ? "was stale" : (known ? "looked fine" : "has no record"),
+              (unsigned)pm.state, (unsigned)pm.interval, (unsigned)pm.pend_handle, (unsigned)(r >> 16),
+              (unsigned)((r >> 8) & 0xFF), (unsigned)(r & 0xFF));
+    link_logf("watchdog: hid layer: flags 0x%02X conn state %u device state %u, ctrl cid 0x%04X intr cid 0x%04X",
+              (unsigned)hid.conn_flags, (unsigned)hid.conn_state, (unsigned)hid.dev_state, (unsigned)hid.ctrl_cid,
+              (unsigned)hid.intr_cid);
+    bt_btc_l2c_t l2c = {0};
+    bool l2c_known = bt_btc_l2c_state(s_link_addr, &l2c);
+    link_logf("watchdog: l2cap: controller window %u of %u buffers, link %s: %u in flight of quota %u, partial %u, "
+              "state %u",
+              (unsigned)l2c.window, (unsigned)l2c.buffers, l2c_known ? "known" : "unknown", (unsigned)l2c.sent_not_acked,
+              (unsigned)l2c.quota, (unsigned)l2c.partial, (unsigned)l2c.link_state);
+}
+
+static void watch_disconnect_cb(void *arg)
+{
+    (void)arg;
+    if (!bt_btc_acl_disconnect(s_link_addr)) {
+        link_logf("watchdog: ACL disconnect not sent");
+    }
+}
+
+#if PROCON_DEBUG_LOG
+static volatile uint32_t s_nopage_until_ms; /* COMMAND 0x72: close the link, then do not page the Switch for 20 s */
+
+static void debug_congest_cb(void *arg)
+{
+    (void)arg;
+    bt_btc_debug_set_congested();
+}
+
+static void debug_pending_cb(void *arg)
+{
+    (void)arg;
+    bt_btc_debug_pm_pending(s_link_addr);
+}
+
+/* Debug build only (COMMAND 0x71): flip the live link between "sniff allowed" and "sniff cleared" every
+ * 250 ms for 20 s, to stress the stack's power manager the way the Switch 2 did (looking for the stuck
+ * state the watchdog repairs). */
+static volatile uint32_t s_stress_until_ms;
+static uint32_t s_stress_next_ms;
+static bool s_stress_flip;
+
+static void stress_cb(void *arg)
+{
+    (void)arg;
+    bt_btc_set_peer_sniff(s_stress_flip, s_link_addr);
+}
+
+static volatile uint32_t s_fake_until_ms; /* COMMAND 0x74: fake the stuck state again after every repair */
+
+static void stress_poll(uint32_t t)
+{
+    if (s_fake_until_ms) {
+        if (time_reached(t, s_fake_until_ms)) {
+            s_fake_until_ms = 0;
+            link_logf("debug: persistent fake over");
+        } else if (s_connected) {
+            bt_btc_run(debug_pending_cb, NULL);
+        }
+    }
+    if (s_stress_until_ms && !time_reached(t, s_stress_until_ms) && s_connected && time_reached(t, s_stress_next_ms)) {
+        s_stress_next_ms = t + 250;
+        s_stress_flip = !s_stress_flip;
+        bt_btc_run(stress_cb, NULL);
+    } else if (s_stress_until_ms && time_reached(t, s_stress_until_ms)) {
+        s_stress_until_ms = 0;
+        link_logf("debug: pm stress over");
+    }
+}
+#endif
+
+/* mgr_task. Link up and no 0x30 report accepted for a while: repair, then drop the link (the normal
+ * reconnect follows), then restart. Never sit for ever at "0 reports a second". */
+static void watchdog_poll(uint32_t t)
+{
+    uint32_t epoch = s_conn_epoch;
+    if (epoch != s_watch_epoch) {
+        s_watch_epoch = epoch;
+        link_watch_reset(&s_watch, t, s_accepted_total);
+    }
+    bool linked = s_connected && !s_closing && !s_forgetting && !s_asleep;
+    switch (link_watch_poll(&s_watch, t, linked, s_accepted_total, PROCON_WATCH_REPAIR_MS,
+                            PROCON_WATCH_DISCONNECT_MS, PROCON_WATCH_RESTART_MS)) {
+    case LINK_WATCH_REPAIR:
+        debug_log_trace(true);
+        if (!bt_btc_run(watch_repair_cb, NULL)) {
+            link_logf("watchdog: repair not queued");
+        }
+        break;
+    case LINK_WATCH_DISCONNECT:
+        if (++s_watch_strikes < WATCH_STRIKES_BEFORE_RESTART) {
+            link_logf("watchdog: no report accepted for %d ms, dropping the link (%u)", PROCON_WATCH_DISCONNECT_MS,
+                      (unsigned)s_watch_strikes);
+            if (!bt_btc_run(watch_disconnect_cb, NULL)) {
+                link_logf("watchdog: disconnect not queued");
+            }
+            break;
+        }
+        /* The links we reconnected after the last drops were stuck too: the stack's own state is bad. */
+        /* fall through */
+    case LINK_WATCH_RESTART:
+        link_logf("watchdog: link stuck again, restarting the firmware");
+        send_neutral_rumble();
+        vTaskDelay(pdMS_TO_TICKS(100));
+        esp_restart();
+        break;
+    default:
+        break;
     }
 }
 
@@ -1188,6 +1499,11 @@ static void mgr_task(void *arg)
         uint32_t t = now_ms();
 
         settings_persist(); /* flash write: only here, never on the UART or send task */
+        enforce_cod();
+        if (s_cod_rescan_at_ms && time_reached(t, s_cod_rescan_at_ms)) {
+            s_cod_rescan_at_ms = 0;
+            relatch_scan_enable();
+        }
 
         if (s_log_cod_at_ms && time_reached(t, s_log_cod_at_ms)) {
             s_log_cod_at_ms = 0;
@@ -1197,6 +1513,8 @@ static void mgr_task(void *arg)
                                  ((uint32_t)cod.minor << 2) | cod.reserved_2;
                 link_logf("class of device 0x%06X (want 0x002508)", (unsigned)value);
             }
+            log_visibility();
+            probe_controller();
         }
 
         if (s_save_host_req) {
@@ -1276,6 +1594,24 @@ static void mgr_task(void *arg)
             }
         }
 
+        if (s_streaming && s_connected && time_reached(t, s_sniff_enforce_ms + 2000)) {
+            debug_log_trace(false); /* debug build: the per-report trace floods the log; off 2.4 s into streaming */
+        }
+        if (s_streaming && s_connected && settings_allow_sniff() == 0 && s_sniff_interval != 0 &&
+            time_reached(t, s_sniff_enforce_ms)) {
+            s_sniff_enforce_ms = t + SNIFF_ENFORCE_MS;
+            if (s_sniff_enforce_tries++ < 10) {
+                link_logf("sniff %u slots although refused: clearing the link policy again (try %u)",
+                          (unsigned)s_sniff_interval, (unsigned)s_sniff_enforce_tries);
+            }
+            bt_btc_run(policy_enforce_cb, NULL);
+        }
+
+        watchdog_poll(t);
+#if PROCON_DEBUG_LOG
+        stress_poll(t);
+#endif
+
         if (s_connect_inflight && (uint32_t)(t - s_connect_start_ms) > CONNECT_STUCK_MS) {
             s_connect_inflight = false;
             s_connect_fails++;
@@ -1288,7 +1624,12 @@ static void mgr_task(void *arg)
             esp_restart();
         }
 
-        if (s_state == PROTO_STATE_CONNECTING && s_have_host && !s_connected && !s_connect_inflight &&
+#if PROCON_DEBUG_LOG
+        bool no_page = s_nopage_until_ms && !time_reached(t, s_nopage_until_ms); /* COMMAND 0x72 */
+#else
+        bool no_page = false;
+#endif
+        if (s_state == PROTO_STATE_CONNECTING && s_have_host && !s_connected && !s_connect_inflight && !no_page &&
             time_reached(t, s_next_connect_ms)) {
             do_connect(t);
         }
@@ -1371,6 +1712,46 @@ void bt_hid_on_command(uint8_t command)
     case PROTO_CMD_REQUEST_STATUS:
         bt_hid_status_push();
         break;
+#if PROCON_DEBUG_LOG
+    case 0x70: /* debug build only: close the link now (a plain disconnect: we page the Switch again) */
+        link_logf("debug: disconnect now");
+        s_disconnect_req = true;
+        notify_mgr();
+        break;
+    case 0x77: /* debug build only: terminate the ACL link abruptly, as the Switch does (no HID disconnect first) */
+        link_logf("debug: raw ACL disconnect");
+        bt_btc_run(watch_disconnect_cb, NULL);
+        break;
+    case 0x75: /* debug build only: set the stale congested flag by hand */
+        link_logf("debug: setting the HID congested flag");
+        bt_btc_run(debug_congest_cb, NULL);
+        break;
+    case 0x76: /* debug build only: toggle the stale-flag fixes */
+        s_debug_no_flag_fix = !s_debug_no_flag_fix;
+        link_logf("debug: stale-flag fixes %s", s_debug_no_flag_fix ? "OFF" : "on");
+        break;
+    case 0x74: /* debug build only: keep faking it for 40 s: the repair never lasts */
+        link_logf("debug: persistent fake for 40 s");
+        s_fake_until_ms = now_ms() + 40000;
+        notify_mgr();
+        break;
+    case 0x73: /* debug build only: fake a power manager stuck in "pending" (what the watchdog repairs) */
+        link_logf("debug: faking a stuck power manager");
+        bt_btc_run(debug_pending_cb, NULL);
+        break;
+    case 0x72: /* debug build only: close the link and wait for the Switch to page us (20 s) */
+        link_logf("debug: disconnect now, no paging for 20 s");
+        s_nopage_until_ms = now_ms() + 20000;
+        s_disconnect_req = true;
+        notify_mgr();
+        break;
+    case 0x71: /* debug build only: power-manager stress, see stress_poll */
+        link_logf("debug: pm stress for 20 s");
+        s_stress_until_ms = now_ms() + 20000;
+        s_stress_next_ms = 0;
+        notify_mgr();
+        break;
+#endif
     default:
         link_logf("command: unknown 0x%02X", (unsigned)command);
         break;
@@ -1433,6 +1814,16 @@ esp_err_t bt_hid_start(void)
     }
 
     s_have_host = nvs_get6(NVS_KEY_HOST, (uint8_t *)s_host) == ESP_OK;
+#if PROCON_DEBUG_LOG && defined(PROCON_DEBUG_HOST_BYTES)
+    /* Debug build only, -DPROCON_DEBUG_HOST_BYTES=0x..,0x..,.. on the command line: page this console when
+     * none is stored (after a forget), to get a bonded session back without the pairing screen. */
+    if (!s_have_host) {
+        static const uint8_t k_debug_host[6] = {PROCON_DEBUG_HOST_BYTES};
+        memcpy((void *)s_host, k_debug_host, 6);
+        s_have_host = true;
+        nvs_set6(NVS_KEY_HOST, k_debug_host);
+    }
+#endif
 
     /* Classic Bluetooth only: give the BLE memory back before the controller starts. */
     err = esp_bt_controller_mem_release(ESP_BT_MODE_BLE);
@@ -1457,6 +1848,8 @@ esp_err_t bt_hid_start(void)
         return err;
     }
 
+    bool auth_hook = bt_btc_install_auth_complete_hook(); /* BTM is up (esp_bluedroid_enable waits for BTA DM) */
+
     const uint8_t *actual = esp_bt_dev_get_address();
     memcpy(s_bd_addr, actual, 6);
     pro_init(&s_pro, s_bd_addr);
@@ -1464,6 +1857,7 @@ esp_err_t bt_hid_start(void)
     esp_bredr_tx_power_get(&pmin, &pmax);
     link_logf("bt: sleep_disable 0x%x, tx power set 0x%x (levels %d..%d, +9 dBm is %d)", (unsigned)sleep_err,
               (unsigned)power_err, (int)pmin, (int)pmax, (int)ESP_PWR_LVL_P9);
+    link_logf("auth-complete hook %s", auth_hook ? "installed" : "NOT installed (BTM callback missing)");
     link_logf("bd addr %02X:%02X:%02X:%02X:%02X:%02X%s", s_bd_addr[0], s_bd_addr[1], s_bd_addr[2], s_bd_addr[3],
               s_bd_addr[4], s_bd_addr[5], memcmp(want, actual, 6) == 0 ? "" : " (differs from wanted)");
 

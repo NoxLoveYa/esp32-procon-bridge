@@ -4,12 +4,14 @@ idf_component_register(
         crc8.c
         frame_parser.c
         link.c
+        debug_log.c
         spi_image.c
         pro_report.c
         rt_config.c
         settings.c
         pace.c
         bridge_stats.c
+        link_watch.c
         bt_hid.c
         bt_btc.c
     INCLUDE_DIRS "."
@@ -31,6 +33,8 @@ set(bt_stack_inc
     ${bt_dir}/host/bluedroid/bta/dm/include
     ${bt_dir}/host/bluedroid/stack/include
     ${bt_dir}/host/bluedroid/stack/btm/include
+    ${bt_dir}/host/bluedroid/stack/l2cap/include
+    ${bt_dir}/host/bluedroid/stack/hid/include
     ${bt_dir}/host/bluedroid/device/include
     ${bt_dir}/host/bluedroid/hci/include
 )

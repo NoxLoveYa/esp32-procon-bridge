@@ -1,4 +1,5 @@
 #include "bt_hid.h"
+#include "debug_log.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -26,6 +27,7 @@ void app_main(void)
     if (link_err != ESP_OK) {
         /* No UART, nothing to report on; the Bluetooth side can still run. */
     }
+    debug_log_start(); /* debug build only: the stack's trace goes out as LOG frames */
     /* A previous run may have left the PC's motors on (restart, crash): start them off. */
     link_send_neutral_rumble();
     link_logf("procon-bridge %s boot, reset reason %d", FW_VERSION, (int)esp_reset_reason());

@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "debug_log.h"
 #include "driver/uart.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -99,7 +100,14 @@ void link_logf(const char *fmt, ...)
     char text[LINK_LOG_MAX + 1];
     va_list ap;
     va_start(ap, fmt);
+#if PROCON_DEBUG_LOG
+    /* Debug build: stamp the line like the stack's own log lines, so the two interleave in order. */
+    int pre = snprintf(text, sizeof(text), "I (%u) app: ", (unsigned)now_ms());
+    int n = vsnprintf(text + pre, sizeof(text) - (size_t)pre, fmt, ap);
+    n = n < 0 ? n : n + pre;
+#else
     int n = vsnprintf(text, sizeof(text), fmt, ap);
+#endif
     va_end(ap);
     if (n <= 0) {
         return;

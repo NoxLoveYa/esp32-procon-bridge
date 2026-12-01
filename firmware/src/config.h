@@ -18,10 +18,13 @@
 #define PROCON_OUI 0x7C, 0xBB, 0x8A
 #endif
 /* Class of Device 0x002508: service = limited discoverable (bit 13), major = peripheral, minor = gamepad.
- * The Switch 2 only pages a device whose CoD is exactly this. */
+ * The Switch 2 only pages a device whose CoD is exactly this. The bit is set in the CoD only: the device
+ * is in GENERAL discoverable mode (the controller holds one inquiry access code, see bt_hid.c). */
 #define PROCON_COD_SERVICE 0x001
 #define PROCON_COD_MAJOR 0x05
 #define PROCON_COD_MINOR 0x02
+#define PROCON_COD_VALUE (((uint32_t)PROCON_COD_SERVICE << 13) | ((uint32_t)PROCON_COD_MAJOR << 8) | \
+                          ((uint32_t)PROCON_COD_MINOR << 2))
 /* Device ID record: Nintendo Co., Ltd. (0x057E), Pro Controller (0x2009). */
 #define PROCON_USB_VID 0x057E
 #define PROCON_USB_PID 0x2009
@@ -50,9 +53,13 @@
  * 0xFF) returns to these values. Ranges are fixed by PROTOCOL.md (see rt_config.h). */
 /* Key 0x01: minimum gap between 0x30 reports, ms. A real Pro Controller sends about every 15 ms,
  * HOJA's ESP32 baseband every 8 ms. pokeldn saw Bluedroid congest at 15 ms on a Switch Lite: if
- * the link drops or sends get refused, raise it (10, 12, 15). */
+ * the link drops or sends get refused, raise it (10, 12, 15). On a Switch 2 with the link kept active
+ * (key 0x04 = 0) and INPUT frames every 4 ms: gap 6 sends every second frame, 125 reports a second, none
+ * refused, the report follows its frame by 0.2 ms; gap 8 sends 114 a second (the arrival alignment
+ * waits a frame now and then); gap 4 sends about 190 but gets about 0.5 refusals a second, each one a
+ * 45 ms pause. */
 #ifndef PROCON_CFG_MIN_GAP_MS
-#define PROCON_CFG_MIN_GAP_MS 8
+#define PROCON_CFG_MIN_GAP_MS 6
 #endif
 /* Key 0x02: 0 = fixed cadence of the min gap, 1 = send on INPUT arrival, rate-limited by the gap. */
 #ifndef PROCON_CFG_SEND_MODE
@@ -64,9 +71,13 @@
 #ifndef PROCON_CFG_GYRO_MODE
 #define PROCON_CFG_GYRO_MODE 2
 #endif
-/* Key 0x04: 1 = accept the Switch's sniff request, 0 = refuse sniff (applies at the next link). */
+/* Key 0x04: 1 = keep the sniff mode the Switch asks for, 0 = leave it once the handshake is done and
+ * refuse it from then on (the link stays active). A Switch 2 whose sniff request is refused while the
+ * link comes up drops the link, so sniff is always allowed at link set-up and refused on the live link
+ * afterwards. In sniff at 15 ms the link carries about 65 reports a second with 2 refused a second; active
+ * it carries 125 or more with none refused (measured on a Switch 2). */
 #ifndef PROCON_CFG_ALLOW_SNIFF
-#define PROCON_CFG_ALLOW_SNIFF 1
+#define PROCON_CFG_ALLOW_SNIFF 0
 #endif
 
 /* ---- Streaming cadence ---- */
@@ -137,6 +148,19 @@
 /* Handshake counts as complete this long after input mode 0x30 was set, even if the Switch never
  * sends a non-zero player light. */
 #define PROCON_HANDSHAKE_MAX_MS 2000
+
+/* Stuck-link watchdog (link_watch.h): time without one accepted 0x30 report while the link is up
+ * before the power-manager repair, the ACL disconnect, and the firmware restart. Longer than the
+ * deliberate pauses (first report 100 ms, sniff pause 250 ms, back-off 45 ms). */
+#ifndef PROCON_WATCH_REPAIR_MS
+#define PROCON_WATCH_REPAIR_MS 1500
+#endif
+#ifndef PROCON_WATCH_DISCONNECT_MS
+#define PROCON_WATCH_DISCONNECT_MS 2500
+#endif
+#ifndef PROCON_WATCH_RESTART_MS
+#define PROCON_WATCH_RESTART_MS 4500
+#endif
 
 /* ---- Tasks (FreeRTOS priorities, core 0 = protocol CPU) ---- */
 /* Core 0 runs the Bluetooth controller (CONFIG_BTDM_CTRL_PINNED_TO_CORE=0), the Bluedroid host
