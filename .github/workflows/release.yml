@@ -1,6 +1,6 @@
 name: Release
 
-# A tag `vX.Y.Z` builds the firmware and the Windows app and attaches them to a DRAFT GitHub release.
+# A tag `vX.Y.Z` builds the (Rust) firmware and the Windows app and attaches them to a DRAFT GitHub release.
 # Nothing is published by this workflow: open the draft, read it, edit the notes, then publish by hand.
 # How to cut a release: docs/RELEASE.md.
 on:
@@ -15,46 +15,104 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  firmware:
-    name: firmware build (esp32dev)
+  # The boards CI builds (docs/BOARDS.md): the same check and matrix as ci.yml.
+  boards:
+    name: boards (validate, matrix)
     runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+      - name: Validate boards
+        run: cargo run --locked -p procon-boards --example boards -- check ../boards
+      - name: Build matrix
+        id: matrix
+        run: |
+          matrix="$(cargo run --locked -q -p procon-boards --example boards -- matrix ../boards)"
+          echo "$matrix"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  # The Rust firmware of every board (firmware/README.md): the same steps as the job firmware-rs-build of ci.yml
+  # (toolchain, cache, build, images with their checks), without clippy and the debug-log build. The cache of a
+  # tag is the one of its branch (the default branch), so a release is usually a warm build.
+  firmware:
+    name: firmware build (${{ matrix.board }})
+    runs-on: ubuntu-latest
+    needs: [boards]
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.boards.outputs.matrix) }}
+    env:
+      PROCON_BOARD: ${{ matrix.board }}
+    defaults:
+      run:
+        working-directory: firmware
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Install PlatformIO
-        run: python -m pip install platformio
-      - name: Build firmware
-        working-directory: firmware
-        run: pio run -e esp32dev
-      # build.json says what the three images are (same step as the firmware-build job of ci.yml), so `stage`
-      # (cargo run -p firmware-flash --example stage) can bundle them.
-      - name: Describe the build
-        working-directory: firmware/.pio/build/esp32dev
+      - name: Install system libraries
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config
+      # Pins: espup 0.19.0, esp toolchain 1.100.0.0, IDF v5.5.3 (the key is the one of ci.yml, so both share the cache).
+      - name: Cache toolchain, IDF and build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.rustup/toolchains/esp
+            ~/.cargo/bin/espup
+            ~/.cargo/bin/ldproxy
+            ~/.cargo/bin/espflash
+            ~/export-esp.sh
+            ~/.espressif/esp-idf
+            ~/.espressif/tools
+            ~/.espressif/python_env
+            firmware/target
+            firmware/target-debuglog
+          key: fwrs-${{ runner.os }}-${{ matrix.board }}-espup0.19.0-ldproxy0.3.5-espflash4.7.0-esp1.100.0.0-idf5.5.3-${{ hashFiles('firmware/Cargo.lock', 'firmware/sdkconfig.*', 'firmware/components/**') }}
+          restore-keys: |
+            fwrs-${{ runner.os }}-${{ matrix.board }}-espup0.19.0-ldproxy0.3.5-espflash4.7.0-esp1.100.0.0-idf5.5.3-
+      - name: Install espup, ldproxy, espflash
+        working-directory: ${{ github.workspace }}
         run: |
-          version="$(sed -n 's/^#define FW_VERSION "\(.*\)"/\1/p' "$GITHUB_WORKSPACE/firmware/src/main.c")"
-          test -n "$version"
-          jq -n \
-            --arg version "$version" \
-            --arg git "$(git rev-parse --short HEAD)" \
-            --argjson boot "$(stat -c %s bootloader.bin)" \
-            --argjson parts "$(stat -c %s partitions.bin)" \
-            --argjson app "$(stat -c %s firmware.bin)" \
-            '{board: "esp32-devkit", version: $version, git: $git, impl: "c", protocol: 2,
-              sizes: {"bootloader.bin": $boot, "partitions.bin": $parts, "firmware.bin": $app}}' > build.json
-          cat build.json
+          command -v espup    >/dev/null || cargo install espup@0.19.0 --locked
+          command -v ldproxy  >/dev/null || cargo install ldproxy@0.3.5 --locked
+          command -v espflash >/dev/null || cargo install espflash@4.7.0 --locked
+      - name: Install the esp toolchain
+        working-directory: ${{ github.workspace }}
+        run: |
+          if [ ! -d "$HOME/.rustup/toolchains/esp" ] || [ ! -f "$HOME/export-esp.sh" ]; then
+            espup install --targets esp32 --toolchain-version 1.100.0.0 --std --export-file "$HOME/export-esp.sh"
+          fi
+      - name: Build
+        run: |
+          . "$HOME/export-esp.sh"
+          PROCON_GIT="$(git rev-parse --short HEAD)"
+          export PROCON_GIT
+          cargo build --locked --release --features "${{ matrix.features }}"
+      # bootloader.bin, partitions.bin, firmware.bin and build.json (version from firmware/Cargo.toml, impl rust).
+      - name: Images
+        run: |
+          . "$HOME/export-esp.sh"
+          PROCON_GIT="$(git rev-parse --short HEAD)"
+          export PROCON_GIT
+          bash scripts/images.sh --board "${{ matrix.board }}" --out "out/${{ matrix.board }}" \
+            -- --locked --features "${{ matrix.features }}"
+      # One artifact per board, named firmware-<board>; the folder holds the three images and build.json.
       - name: Upload firmware images
         uses: actions/upload-artifact@v7
         with:
-          name: firmware-esp32-devkit-c
-          path: |
-            firmware/.pio/build/esp32dev/firmware.bin
-            firmware/.pio/build/esp32dev/bootloader.bin
-            firmware/.pio/build/esp32dev/partitions.bin
-            firmware/.pio/build/esp32dev/build.json
+          name: firmware-${{ matrix.board }}
+          path: firmware/out/${{ matrix.board }}
           if-no-files-found: error
-
   windows:
     name: app build (windows)
     runs-on: windows-latest
@@ -74,16 +132,18 @@ jobs:
         run: node scripts/version.mjs check --tag "$env:GITHUB_REF_NAME"
       - uses: actions/download-artifact@v8
         with:
-          pattern: firmware-*-c
+          pattern: firmware-*
           path: firmware-artifacts
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: app
-      # `stage` reads every firmware-<board>-c/build.json, copies the images to src-tauri/firmware/<board>/, writes
+      # `stage` reads every firmware-<board>/build.json, copies the images to src-tauri/firmware/<board>/, writes
       # manifest.json (schema 2) and verifies the bundle. build.rs embeds what the manifest lists.
       - name: Stage firmware
-        run: cargo run --locked -p firmware-flash --example stage -- --from ../firmware-artifacts --to src-tauri/firmware
+        run: |
+          cargo run --locked -p firmware-flash --example stage -- --from ../firmware-artifacts --to src-tauri/firmware --impl rust
+          cargo run --locked -p firmware-flash --example stage -- --to src-tauri/firmware --check
       - name: Install
         run: npm ci
       - name: Build app and installer

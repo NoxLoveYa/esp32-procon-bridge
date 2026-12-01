@@ -40,77 +40,6 @@ jobs:
       - name: Check links
         run: python -I tools/check_md_links.py
 
-  firmware-tests:
-    name: firmware host tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - name: Install PlatformIO
-        run: python -m pip install platformio
-      - name: Run host unit tests
-        working-directory: firmware
-        run: pio test -e native
-
-  firmware-build:
-    name: firmware build (esp32dev)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - name: Cache PlatformIO
-        uses: actions/cache@v6
-        with:
-          path: ~/.platformio
-          key: pio-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}
-          restore-keys: |
-            pio-${{ runner.os }}-
-      - name: Install PlatformIO
-        run: python -m pip install platformio
-      - name: Build firmware
-        working-directory: firmware
-        run: pio run -e esp32dev
-      # build.json says what the three images are, so `stage` (cargo run -p firmware-flash --example stage) can
-      # bundle them: board, version (FW_VERSION), git sha, implementation, protocol revision, file sizes.
-      - name: Describe the build
-        working-directory: firmware/.pio/build/esp32dev
-        run: |
-          version="$(sed -n 's/^#define FW_VERSION "\(.*\)"/\1/p' "$GITHUB_WORKSPACE/firmware/src/main.c")"
-          test -n "$version"
-          jq -n \
-            --arg version "$version" \
-            --arg git "$(git rev-parse --short HEAD)" \
-            --argjson boot "$(stat -c %s bootloader.bin)" \
-            --argjson parts "$(stat -c %s partitions.bin)" \
-            --argjson app "$(stat -c %s firmware.bin)" \
-            '{board: "esp32-devkit", version: $version, git: $git, impl: "c", protocol: 2,
-              sizes: {"bootloader.bin": $boot, "partitions.bin": $parts, "firmware.bin": $app}}' > build.json
-          cat build.json
-      # One artifact per board and implementation, named firmware-<board>[-c]; the folder holds the three images
-      # and build.json at its root.
-      - name: Upload firmware images
-        uses: actions/upload-artifact@v7
-        with:
-          name: firmware-esp32-devkit-c
-          path: |
-            firmware/.pio/build/esp32dev/firmware.bin
-            firmware/.pio/build/esp32dev/bootloader.bin
-            firmware/.pio/build/esp32dev/partitions.bin
-            firmware/.pio/build/esp32dev/build.json
-          if-no-files-found: error
-      # The sdkconfig PlatformIO generated for this build: job firmware-rs-build compares its own generated one
-      # with it (firmware-rs/scripts/check_sdkconfig.py --generated).
-      - name: Upload the generated sdkconfig
-        uses: actions/upload-artifact@v7
-        with:
-          name: sdkconfig-esp32-devkit-c
-          path: firmware/sdkconfig.esp32dev
-          if-no-files-found: error
-
   # --- desktop app (app/), see docs/APP-DESIGN.md section 2.4 and docs/RELEASE.md -----------------------------------
 
   app-version:
@@ -156,11 +85,6 @@ jobs:
         run: cargo clippy --locked -p procon-protocol -p procon-fw-core -p bridge-core -p firmware-flash --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked -p procon-protocol -p procon-fw-core -p bridge-core -p firmware-flash
-      # The differential tests: the pure C modules of firmware/src (compiled with cc) against
-      # procon-fw-core. Needs a C compiler: Linux only.
-      - name: Test (C parity)
-        if: runner.os == 'Linux'
-        run: cargo test --locked -p procon-fw-core --features c-parity
       # The firmware crates must stay no_std: build them for a bare-metal target (no std to lean on).
       - name: Build no_std (bare metal)
         if: runner.os == 'Linux'
@@ -199,15 +123,17 @@ jobs:
   app-windows:
     name: app build (windows)
     runs-on: windows-latest
-    needs: [firmware-build]
+    # The app embeds the Rust firmware images: a cold firmware-rs-build takes about 30 minutes, a warm one a few.
+    needs: [firmware-rs-build]
     defaults:
       run:
         working-directory: app
     steps:
       - uses: actions/checkout@v7
+      # Every firmware-<board> and firmware-<board>-debug-log artifact: stage skips the debug builds.
       - uses: actions/download-artifact@v8
         with:
-          pattern: firmware-*-c
+          pattern: firmware-*
           path: firmware-artifacts
       - uses: actions/setup-node@v7
         with:
@@ -221,10 +147,20 @@ jobs:
         with:
           workspaces: app
       # build.rs embeds the images that src-tauri/firmware/manifest.json lists. `stage` reads every
-      # firmware-<board>-c/build.json, copies the images to src-tauri/firmware/<board>/, writes the manifest
-      # (schema 2) and verifies the bundle.
+      # firmware-<board>/build.json, copies the images to src-tauri/firmware/<board>/, writes the manifest
+      # (schema 2) and verifies the bundle; `--check` verifies it once more from the files on disk (sizes, hashes,
+      # the board's layout).
       - name: Stage firmware
-        run: cargo run --locked -p firmware-flash --example stage -- --from ../firmware-artifacts --to src-tauri/firmware
+        run: |
+          cargo run --locked -p firmware-flash --example stage -- --from ../firmware-artifacts --to src-tauri/firmware --impl rust
+          cargo run --locked -p firmware-flash --example stage -- --to src-tauri/firmware --check
+      # The installer must carry the Rust firmware.
+      - name: The bundle is the Rust firmware
+        shell: pwsh
+        run: |
+          $m = Get-Content -Raw src-tauri/firmware/manifest.json | ConvertFrom-Json
+          Write-Host "bundle: impl $($m.impl), version $($m.version), git $($m.git)"
+          if ($m.impl -ne 'rust') { throw "the bundled firmware is '$($m.impl)', not rust" }
       - name: Install
         run: npm ci
       # src-tauri needs dist/ (frontendDist), also for clippy and the tests.
@@ -251,36 +187,6 @@ jobs:
             app/target/release/bundle/portable/*.zip
           if-no-files-found: error
 
-  # The Rust firmware images must stay stageable: `stage --impl rust` reads their build.json files, writes a bundle
-  # (manifest schema 2) and `--check` verifies it (sizes, hashes, the board's layout). A job of its own, not a step
-  # of app-windows: firmware-rs-build takes about 30 minutes on a cold cache, and app-windows (installer, tests)
-  # and the release must not wait for it. It needs both firmware jobs and builds nothing itself, so it is cheap.
-  app-stage-rust:
-    name: stage the Rust firmware bundle
-    runs-on: ubuntu-latest
-    needs: [firmware-build, firmware-rs-build]
-    defaults:
-      run:
-        working-directory: app
-    steps:
-      - uses: actions/checkout@v7
-      # Every firmware-<board>[-c|-debug-log] artifact: stage skips the debug builds and `--impl rust` picks the
-      # Rust one of each board.
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: firmware-*
-          path: firmware-artifacts
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: app
-      - name: Install system libraries
-        run: sudo apt-get update && sudo apt-get install -y libudev-dev pkg-config
-      - name: Stage the Rust bundle
-        run: cargo run --locked -p firmware-flash --example stage -- --from ../firmware-artifacts --to "$RUNNER_TEMP/bundle-rust" --impl rust
-      - name: Check the bundle
-        run: cargo run --locked -p firmware-flash --example stage -- --to "$RUNNER_TEMP/bundle-rust" --check
-
   # --- boards (boards/<id>/board.toml), see docs/BOARDS.md ---------------------------------------------------------
 
   boards:
@@ -301,7 +207,7 @@ jobs:
         with:
           workspaces: app
       # Every board file and boards/_template: schema, chips (Bluetooth Classic is required), partitions,
-      # USB ids, pins, firmware features, and the C firmware's partitions.csv (docs/BOARDS.md, "CI checks").
+      # USB ids, pins and firmware features (docs/BOARDS.md, "CI checks").
       - name: Validate boards
         run: cargo run --locked -p procon-boards --example boards -- check ../boards
       - name: Build matrix
@@ -315,18 +221,16 @@ jobs:
       - name: Test
         run: cargo test --locked -p procon-boards
 
-  # --- Rust firmware (firmware-rs/), see docs/V2-DESIGN.md 3.5 and firmware-rs/README.md ---------------------------
+  # --- Firmware (firmware/), see docs/V2-DESIGN.md 3.5 and firmware/README.md ------------------------------------
   #
-  # One build per board of the `boards` matrix: the normal image and the debug-log image (own sdkconfig layer, own
-  # target dir). Nothing here is bundled in the app: the artifacts are for "Flash from file" until the parity run.
-  # Cold run (nothing cached): the ESP-IDF v5.5.3 clone and tools (about 1.5 GB), espup, the esp toolchain and the
+  # One build per board of the `boards` matrix: the normal image (bundled in the app by app-windows) and the
+  # debug-log image (own sdkconfig layer, own target dir; never bundled). Cold run (nothing cached): the ESP-IDF v5.5.3 clone and tools (about 1.5 GB), espup, the esp toolchain and the
   # IDF compile twice, about 30 minutes. Warm run (cache hit): a few minutes.
 
   firmware-rs-build:
     name: firmware-rs build (${{ matrix.board }})
     runs-on: ubuntu-latest
-    # firmware-build: the C firmware's generated sdkconfig, which the generated one of this build is compared to.
-    needs: [boards, firmware-build]
+    needs: [boards]
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -335,7 +239,7 @@ jobs:
       PROCON_BOARD: ${{ matrix.board }}
     defaults:
       run:
-        working-directory: firmware-rs
+        working-directory: firmware
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -363,12 +267,12 @@ jobs:
             ~/.espressif/esp-idf
             ~/.espressif/tools
             ~/.espressif/python_env
-            firmware-rs/target
-            firmware-rs/target-debuglog
-          key: fwrs-${{ runner.os }}-${{ matrix.board }}-espup0.19.0-ldproxy0.3.5-espflash4.7.0-esp1.100.0.0-idf5.5.3-${{ hashFiles('firmware-rs/Cargo.lock', 'firmware-rs/sdkconfig.*', 'firmware-rs/components/**') }}
+            firmware/target
+            firmware/target-debuglog
+          key: fwrs-${{ runner.os }}-${{ matrix.board }}-espup0.19.0-ldproxy0.3.5-espflash4.7.0-esp1.100.0.0-idf5.5.3-${{ hashFiles('firmware/Cargo.lock', 'firmware/sdkconfig.*', 'firmware/components/**') }}
           restore-keys: |
             fwrs-${{ runner.os }}-${{ matrix.board }}-espup0.19.0-ldproxy0.3.5-espflash4.7.0-esp1.100.0.0-idf5.5.3-
-      # Outside firmware-rs: its rust-toolchain.toml names the esp toolchain, which is not installed yet.
+      # Outside firmware/: its rust-toolchain.toml names the esp toolchain, which is not installed yet.
       - name: Install espup, ldproxy, espflash
         working-directory: ${{ github.workspace }}
         run: |
@@ -385,9 +289,6 @@ jobs:
         run: |
           . "$HOME/export-esp.sh"
           rustc --version && cargo --version && espup --version && espflash --version
-      - name: sdkconfig matches the C firmware
-        working-directory: ${{ github.workspace }}
-        run: python -I firmware-rs/scripts/check_sdkconfig.py
       # `unsafe` lives in the platform layer and the Bluetooth FFI file only (design 11, WP9).
       - name: unsafe only in the FFI files
         run: |
@@ -399,23 +300,6 @@ jobs:
           PROCON_GIT="$(git rev-parse --short HEAD)"
           export PROCON_GIT
           cargo build --locked --release --features "${{ matrix.features }}"
-      # The generated sdkconfig of this build (the one cargo says esp-idf-sys used) against the one PlatformIO
-      # generated for the C firmware: the same Bluedroid, NVS, bootloader and compiler optimisation, but for the
-      # differences the script lists with a reason (stack sizes, the partition table lines).
-      - name: Download the C firmware's generated sdkconfig
-        if: matrix.board == 'esp32-devkit'
-        uses: actions/download-artifact@v8
-        with:
-          name: sdkconfig-${{ matrix.board }}-c
-          path: sdkconfig-c
-      - name: Generated sdkconfig matches the C firmware's
-        if: matrix.board == 'esp32-devkit'
-        run: |
-          . "$HOME/export-esp.sh"
-          PROCON_GIT="$(git rev-parse --short HEAD)"
-          export PROCON_GIT
-          idf_out="$(cargo build --locked --release --features "${{ matrix.features }}" --message-format=json | python -I scripts/idf_out_dir.py)"
-          python -I scripts/check_sdkconfig.py --generated "$idf_out/sdkconfig" --c-generated ../sdkconfig-c/sdkconfig.esp32dev
       - name: Clippy
         run: |
           . "$HOME/export-esp.sh"
@@ -424,8 +308,9 @@ jobs:
         run: |
           . "$HOME/export-esp.sh"
           cargo fmt --check
-      # bootloader.bin, partitions.bin, firmware.bin, build.json; checks the partitions.bin sha256 (the C
-      # firmware's), the image header, the size limits and the IDF version of the bootloader.
+      # bootloader.bin, partitions.bin, firmware.bin, build.json; checks the partitions.bin sha256 (the frozen
+      # hash of the table the C firmware shipped), the image header, the size limits and the IDF version of the
+      # bootloader.
       - name: Images
         run: |
           . "$HOME/export-esp.sh"
@@ -437,7 +322,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: firmware-${{ matrix.board }}
-          path: firmware-rs/out/${{ matrix.board }}
+          path: firmware/out/${{ matrix.board }}
           if-no-files-found: error
       - name: Build (debug-log)
         run: |
@@ -457,7 +342,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: firmware-${{ matrix.board }}-debug-log
-          path: firmware-rs/out/${{ matrix.board }}-debug-log
+          path: firmware/out/${{ matrix.board }}-debug-log
           if-no-files-found: error
       # The build script's own rules: a tunable is overridden from the environment and range checked, an unknown
       # PROCON_* name fails the build, and the feature debug-log needs its sdkconfig layer.

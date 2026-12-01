@@ -4,8 +4,8 @@
 
 ## Checklist
 
-- [ ] `cd app && cargo fmt --all --check && cargo clippy --locked -p procon-protocol -p bridge-core -p firmware-flash --all-targets -- -D warnings && cargo test --locked -p procon-protocol -p bridge-core -p firmware-flash` passes
-- [ ] `cd firmware && pio test -e native` passes (and `pio run -e esp32dev` builds if firmware code changed)
+- [ ] `cd app && cargo fmt --all --check && cargo clippy --locked -p procon-protocol -p procon-fw-core -p bridge-core -p firmware-flash --all-targets -- -D warnings && cargo test --locked -p procon-protocol -p procon-fw-core -p bridge-core -p firmware-flash` passes
+- [ ] If `firmware/` itself changed: `cd firmware && cargo build --release` and `cargo clippy --release -- -D warnings` pass (esp toolchain, see `firmware/README.md`)
 - [ ] Tests added or updated for new logic; the golden fixtures are not edited (new behaviour gets a new fixture)
 - [ ] Docs updated (READMEs, `docs/`, `CHANGELOG.md`)
 - [ ] If `docs/PROTOCOL.md` changed: **both** `firmware/` and `app/` are updated in this PR, with tests on both sides
