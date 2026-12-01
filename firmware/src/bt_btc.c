@@ -19,6 +19,7 @@
 
 #include <string.h>
 
+#include "esp_bt_main.h" /* esp_bluedroid_get_status */
 #include "bta/bta_sys.h"
 #include "btc/btc_task.h"
 #include "btc/btc_alarm.h" /* needs btc_msg_t from btc_task.h */
@@ -41,6 +42,11 @@ extern void BTM_SetDefaultLinkPolicy(UINT16 settings);
 
 bool bt_btc_run(void (*fn)(void *), void *arg)
 {
+    /* Before esp_bluedroid_enable() (or after a failed start) there is no BTC thread: btc_transfer_context
+     * would assert in osi_thread_post(NULL) (osi/thread.c) and abort the firmware. Refuse instead. */
+    if (esp_bluedroid_get_status() != ESP_BLUEDROID_STATUS_ENABLED) {
+        return false;
+    }
     btc_msg_t msg = {
         .sig = BTC_SIG_API_CALL,
         .pid = BTC_PID_ALARM,

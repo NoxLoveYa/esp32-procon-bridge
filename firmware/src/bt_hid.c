@@ -1712,6 +1712,9 @@ void bt_hid_on_command(uint8_t command)
     case PROTO_CMD_REQUEST_STATUS:
         bt_hid_status_push();
         break;
+    case PROTO_CMD_REQUEST_INFO:
+        link_send_info();
+        break;
 #if PROCON_DEBUG_LOG
     case 0x70: /* debug build only: close the link now (a plain disconnect: we page the Switch again) */
         link_logf("debug: disconnect now");

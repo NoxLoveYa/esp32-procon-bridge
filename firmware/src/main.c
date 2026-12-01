@@ -3,11 +3,15 @@
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "info.h"
 #include "link.h"
 #include "nvs_flash.h"
 #include "settings.h"
 
-#define FW_VERSION "0.2.0"
+/* Kept as a literal: the `sed` in .github/workflows/ci.yml and release.yml and `stage --pio` (the firmware-flash
+ * example) read it from this line. INFO carries the same version as numbers (INFO_FW_MAJOR/MINOR/PATCH in
+ * info.h): change both together. */
+#define FW_VERSION "0.3.0"
 
 void app_main(void)
 {
@@ -30,6 +34,7 @@ void app_main(void)
     debug_log_start(); /* debug build only: the stack's trace goes out as LOG frames */
     /* A previous run may have left the PC's motors on (restart, crash): start them off. */
     link_send_neutral_rumble();
+    link_send_info(); /* protocol revision 2: which firmware this is, before the boot LOG lines */
     link_logf("procon-bridge %s boot, reset reason %d", FW_VERSION, (int)esp_reset_reason());
     link_logf("settings: gap=%u mode=%u gyro=%u sniff=%u", (unsigned)settings_min_gap_ms(), (unsigned)settings_send_mode(),
               (unsigned)settings_gyro_mode(), (unsigned)settings_allow_sniff());

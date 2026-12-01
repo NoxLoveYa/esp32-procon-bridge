@@ -1,6 +1,6 @@
 # ESP32 Pro Controller emulator (firmware)
 
-Part of [esp32-procon-bridge](../README.md) ([PC half](../pc/README.md), [architecture](../docs/ARCHITECTURE.md),
+Part of [esp32-procon-bridge](../README.md) ([PC half](../app/README.md), [architecture](../docs/ARCHITECTURE.md),
 [latency test plan](../docs/LATENCY.md)).
 
 The ESP32 half of the controller -> PC -> ESP32 -> Switch 2 bridge. It pairs with a Nintendo Switch over
@@ -236,7 +236,7 @@ define `PROCON_DEBUG_LOG=1`.
 
 ```
 pio run -e esp32debug -t upload --upload-port COM3
-python -u pc/bridge.py --port COM3 --pair 2>&1 | Out-File -Encoding utf8 run.log     # PowerShell
+cd app; cargo run -p bridge-core --release --example headless -- --port COM3 --pair 2>&1 | Out-File -Encoding utf8 run.log     # PowerShell
 ```
 
 The bridge prints every line as `[esp32] D (ms) BT_L2CAP: ...`; the firmware's own lines carry the
@@ -250,7 +250,7 @@ the firmware's own CoD check). Delete `sdkconfig.esp32debug` after editing `sdkc
 level is INFO globally with the `BT_*` tags raised to DEBUG at run time: a DEBUG default level made the
 firmware stay silent at boot (not investigated).
 
-Extra COMMAND bytes exist in this build only (send them with `tools/procon_input.py --command HEX@SECONDS`):
+Extra COMMAND bytes exist in this build only (send them with `procon_input --command HEX@SECONDS`, see below):
 
 | COMMAND | Does |
 |---|---|
@@ -267,16 +267,17 @@ build page that console when none is stored, and keep it in NVS: it gets a bonde
 forget when the Switch is no longer on the pairing screen (the Switch accepted a fresh pairing from a
 page of ours this way).
 
-### Testing without a gamepad: `tools/procon_input.py`
+### Testing without a gamepad: `procon_input`
 
 ```
-python tools/procon_input.py --port COM3 --pair --press L+R --at 3 --hold 0.3 --duration 120
-python tools/procon_input.py --set sniff=0 --press A --at 10 --hold 0.15 --count 20 --period 5
+cd app
+cargo run -p bridge-core --example procon_input -- --port COM3 --pair --press L+R --at 3 --hold 0.3 --duration 120
+cargo run -p bridge-core --example procon_input -- --set sniff=0 --press A --at 10 --hold 0.15 --count 20 --period 5
 ```
 
-Opens the port itself (DTR/RTS low, no reset), speaks `docs/PROTOCOL.md` through `pc/protocol.py` and
+Opens the port itself (DTR/RTS low, no reset), speaks `docs/PROTOCOL.md` through the `procon-protocol` crate and
 sends neutral INPUT frames (centred sticks, IMU at rest) at 250 Hz with the buttons you script, prints
-LOG lines, STATUS changes and a STATS line per second. Stop the PC bridge first. `--reset` pulses EN.
+LOG lines, STATUS changes and a STATS line per second. Close the app first. `--reset` pulses EN.
 `--set` values are stored in NVS and stay after the run (`--set reset=0` returns to the defaults).
 
 ## Resetting the pairing
@@ -314,6 +315,7 @@ Settings -> Controllers and Accessories) before pairing again, otherwise it may 
 | UART RX | RX FIFO full threshold 16 bytes and RX timeout 2 symbols (about 22 us) so a frame reaches the RX task right after its last byte; the task blocks for one byte (10 ms timeout), then reads whatever is already buffered without waiting; the driver is installed from the RX task, so its interrupt runs on core 1 |
 | PING / CONFIG | PING is answered with PONG from the RX task the moment the frame is parsed (the clock is read with the TX lock held), before the send task is woken for any INPUT frame of the same serial read; CONFIG is validated, applied, saved to NVS by the manager task, and answered with a LOG line |
 | STATUS | on every state change, on COMMAND 0x02, once a second; byte 1 is the last player-light byte the Switch set |
+| INFO | protocol revision 2 (PROTOCOL.md 0x25): once at boot, right after the neutral RUMBLE and before the boot LOG lines, and on every COMMAND 0x03. Reports implementation 1 (C), firmware version 0.3.0, capabilities (Classic HID, plus debug commands in the debug build), chip, chip revision, Bluetooth address, board id `esp32-devkit` and an optional build tag. The address is the stack's own once Bluetooth runs, else the one stored in NVS, or zeros in the boot INFO of a very first boot (ask again with COMMAND 0x03). A firmware older than 0.3.0 answers COMMAND 0x03 with `command: unknown 0x03` |
 | STATS | once a second while STATUS is 3 or 4: see "Reading STATS" |
 | LOG | boot (version, reset reason, settings), Bluetooth setup (sleep disable and TX power results), BD address, class of device, link policy, first 40 subcommands per connection (SPI reads with address), connect/disconnect, ACL disconnect reason code, auth results, link power mode (one line per second, only when the number of sniff entries changed), sniff policy changes of the live link, sniff pause length, input active/neutral, gap back-off steps (`send refused (status S reason R), gap now N ms`, `no refusal for N ms, gap back to N ms`), watchdog lines, `cfg ...` answers |
 | UART | 921600 8N1 on GPIO1/GPIO3. Resyncing parser on `A5 5A` with CRC-8, replays the buffer after a bad candidate so a frame hidden behind a false sync is still found, drops stalled partial frames after 50 ms, survives the boot ROM text |
@@ -569,7 +571,7 @@ Most of these are the things a hardware session must check.
    bonded ESP32 in a 20 s test, only when a fresh pairing was open) and five-minute runs were done on
    a Switch 2; the rest comes from the reference implementations below plus ESP-IDF source reading.
    Build, host unit tests (parser, CRC, report logic, SPI image, config rules, send pacing and
-   back-off and alignment, STATS, stuck-link watchdog: 137 cases; bt_hid.c, bt_btc.c, link.c and
+   back-off and alignment, STATS, stuck-link watchdog, INFO packing: 150 cases; bt_hid.c, bt_btc.c, link.c and
    settings.c need ESP-IDF and are build-checked only) and static review are the rest. Not verified:
    input accuracy and gyro in a game, long play, sleep and wake, the Switch leaving sniff (cause 2 in
    "Connected but nothing works") with the default active link.
@@ -661,8 +663,9 @@ src/pace.*          send timing: gap, keep-alive, ticks, holds,  }
                     congestion back-off, arrival alignment       }
 src/bridge_stats.*  STATS counters + packing, send-call queue    }
 src/link_watch.*    stuck-link watchdog stages                   }
+src/info.*          INFO frame payload (protocol revision 2)     }
 src/settings.*      run-time settings: atomics + NVS
-src/link.*          UART0 driver, RX task, PONG, RUMBLE/STATUS/LOG/STATS TX
+src/link.*          UART0 driver, RX task, PONG, RUMBLE/STATUS/LOG/STATS/INFO TX
 src/bt_btc.*        Bluedroid internals: run in BTC task, BTA link policy, BTM scan state and power-mode records, HID/L2CAP flags, raw HCI commands, mutual-authentication flag of the ACL link (built with the bt component's private includes)
 src/debug_log.*     debug build only: esp_log trace as LOG frames
 sdkconfig.debug     extra settings of the `esp32debug` env (Bluedroid trace levels)
@@ -670,7 +673,7 @@ src/bt_hid.c        Bluedroid HID device, pairing, reconnect, send task, watchdo
 src/main.c          startup
 test/               Unity tests, run with `pio test -e native`
 ../tools/bt_inquiry.py   PC-side Bluetooth inquiry check (Windows, ctypes)
-../tools/procon_input.py scripted INPUT source for hardware tests (no gamepad)
+../app/crates/bridge-core/examples/procon_input.rs   scripted INPUT source for hardware tests (no gamepad)
 ```
 
 ## References and licenses

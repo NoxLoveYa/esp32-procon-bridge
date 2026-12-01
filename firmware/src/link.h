@@ -1,6 +1,6 @@
 /*
  * UART0 link to the PC (PROTOCOL.md). Owns the UART driver, the RX task with the resyncing
- * frame parser, and the TX helpers (RUMBLE, STATUS, LOG, STATS). PING is answered with PONG here,
+ * frame parser, and the TX helpers (RUMBLE, STATUS, LOG, STATS, INFO). PING is answered with PONG here,
  * straight from the RX task.
  */
 #pragma once
@@ -33,6 +33,10 @@ void link_send_neutral_rumble(void);
 void link_send_status(uint8_t state, uint8_t player_lights);
 /* STATS frame, payload as built by stats_pack (PROTOCOL.md 0x23). */
 void link_send_stats(const uint8_t payload[26]);
+
+/* INFO frame (PROTOCOL.md 0x25, revision 2): version, board id, chip, Bluetooth address. Sent once at boot
+ * and on COMMAND 0x03. The address is zero in a boot INFO of a first boot, until Bluetooth has created it. */
+void link_send_info(void);
 
 /* printf-style LOG frame, truncated to 120 characters. Safe from any task, not from an ISR. */
 void link_logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

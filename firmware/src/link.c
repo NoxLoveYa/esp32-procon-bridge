@@ -8,11 +8,15 @@
 #include "config.h"
 #include "debug_log.h"
 #include "driver/uart.h"
+#include "esp_bt_device.h"
+#include "esp_chip_info.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "frame_parser.h"
+#include "info.h"
+#include "nvs.h"
 #include "protocol.h"
 
 #define LINK_UART UART_NUM_0
@@ -73,6 +77,54 @@ void link_send_status(uint8_t state, uint8_t player_lights)
 void link_send_stats(const uint8_t payload[26])
 {
     link_send(PROTO_TYPE_STATS, payload, PROTO_STATS_LEN);
+}
+
+/* Our Bluetooth address for INFO. Once Bluedroid runs it is the stack's own address. Before that it is the
+ * address bt_hid_start will use, the NVS blob "bdaddr" (same validity rule as bt_hid.c), or zeros on a
+ * first boot, when bt_hid_start has not created it yet: a later INFO (COMMAND 0x03) then has the real one. */
+static void info_bd_addr(uint8_t addr[6])
+{
+    const uint8_t *live = esp_bt_dev_get_address();
+    if (live) {
+        memcpy(addr, live, 6);
+        return;
+    }
+    memset(addr, 0, 6);
+    nvs_handle_t h;
+    if (nvs_open("procon", NVS_READONLY, &h) != ESP_OK) {
+        return;
+    }
+    uint8_t stored[6];
+    size_t len = sizeof(stored);
+    if (nvs_get_blob(h, "bdaddr", stored, &len) == ESP_OK && len == sizeof(stored) && (stored[0] & 0x01) == 0) {
+        memcpy(addr, stored, 6);
+    }
+    nvs_close(h);
+}
+
+void link_send_info(void)
+{
+    esp_chip_info_t chip;
+    esp_chip_info(&chip);
+
+    info_t info = {
+        .implementation = PROTO_INFO_IMPL_C,
+        .version = {INFO_FW_MAJOR, INFO_FW_MINOR, INFO_FW_PATCH},
+        .build_flags = (uint8_t)((PROCON_DEBUG_LOG ? PROTO_INFO_BUILD_DEBUG : 0) |
+                                 (PROCON_BUILD_DIRTY ? PROTO_INFO_BUILD_DIRTY : 0)),
+        .capabilities = (uint16_t)(PROTO_INFO_CAP_CLASSIC_HID | (PROCON_DEBUG_LOG ? PROTO_INFO_CAP_DEBUG_CMDS : 0)),
+        .chip = PROTO_INFO_CHIP_ESP32, /* this firmware is built for the classic ESP32 only */
+        .chip_revision = chip.revision, /* already major * 100 + minor: v3.1 = 301 */
+        .board_id = PROCON_BOARD_ID,
+        .build_tag = PROCON_BUILD_TAG,
+    };
+    info_bd_addr(info.bd_addr);
+
+    uint8_t payload[PROTO_INFO_MAX_LEN];
+    size_t n = info_pack(&info, payload);
+    if (n > 0) {
+        link_send(PROTO_TYPE_INFO, payload, (uint8_t)n);
+    }
 }
 
 /* PONG: the PING token, then our clock. The clock is read once the TX lock is held, as late as

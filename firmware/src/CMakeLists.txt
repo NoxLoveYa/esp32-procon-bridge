@@ -4,6 +4,7 @@ idf_component_register(
         crc8.c
         frame_parser.c
         link.c
+        info.c
         debug_log.c
         spi_image.c
         pro_report.c
