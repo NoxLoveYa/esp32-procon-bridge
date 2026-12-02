@@ -226,6 +226,38 @@ hardware checklist of [APP-DESIGN.md](APP-DESIGN.md) section 12.3 and the latenc
 - Not run: the installer on a clean user account, the release exe on the hardware. Published by hand after the
   build (step 6 above).
 
+### v0.5.1, built by CI as a draft (not yet published)
+
+- Commits: `02c35e8` `fix(firmware): stay connected while Bluetooth audio plays (power saving auto)`, then `f5fddd5`
+  `chore(release): 0.5.1` (the version in all 16 places, `CHANGELOG.md`: `## [0.5.1] - 2026-12-02` above an empty
+  `## [Unreleased]`, and its link references).
+- Tag: `v0.5.1`, annotated (tag object `bad39f0`), on `f5fddd5`.
+- CI on `f5fddd5`: [run 46950232475](https://github.com/NoxLoveYa/esp32-procon-bridge/actions/runs/46950232475), all 9
+  jobs passed.
+- Release: [run 46953139109](https://github.com/NoxLoveYa/esp32-procon-bridge/actions/runs/46953139109), all 4 jobs
+  passed (`boards (validate, matrix)`, `firmware build (esp32-devkit)`, `app build (windows)`, `draft GitHub release`).
+- Release: v0.5.1, a draft (`isDraft` true) at
+  [untagged-e1df47c9fa5b3923adfe](https://github.com/NoxLoveYa/esp32-procon-bridge/releases/tag/untagged-e1df47c9fa5b3923adfe).
+  It is not published; publishing is a separate, manual step (step 6 above). Files, with the SHA-256 the release
+  reports (the firmware zip and `SHA256SUMS.txt` checked against the downloaded files):
+
+  | File | Bytes | SHA-256 |
+  |---|---|---|
+  | `Procon-Bridge_0.5.1_x64-setup.exe` | 3851333 | `7811224edd8a647cba084b2ea4f253fb169d69932981f2994f35d922e0d742b5` |
+  | `Procon-Bridge-0.5.1-portable.zip` | 5124642 | `d903975af64575a0d66ce16320070ed8d6bc25034a09102c03b46a6990a782d0` |
+  | `Procon-Bridge-firmware-0.5.1.zip` | 545101 | `915098334671d66a3c7bf60c43cc87b7b83338eff32fa279ac53035cd7bb71bc` |
+  | `SHA256SUMS.txt` | 298 | `ca6a1b3dcbd35dbe2d04837ac5d7dff78bbc848b465e58b67899247e59ee0902` |
+
+- Firmware manifest (checked after download): schema 2, `impl` `rust`, `version` `0.5.1`, `git` `f5fddd5`, protocol 2,
+  board `esp32-devkit` (4MB): `bootloader.bin` at 4096 (18320 bytes, SHA-256 `977d227a...2b247`),
+  `partitions.bin` at 32768 (3072 bytes, SHA-256 `a11982a2...ee98a`, the frozen one), `firmware.bin` at 65536
+  (827248 bytes, SHA-256 `a4dd2791...03b7`).
+- Checks before the push, all passed: `version.mjs check --tag v0.5.1`, `npm ci`, `typecheck`, `test`;
+  `cargo fmt --all --check`, `clippy --locked --workspace --all-targets -D warnings`, `cargo test --locked --workspace`;
+  the firmware `cargo build --locked --release`; `tools/check_md_links.py` (159 links, 0 broken); `actionlint`.
+- Not run: the installer on a clean user account, the release exe on the hardware. Not tested on the radio before
+  release (user's choice): the BTA power-manager quiet step and the sniff pacing.
+
 ### Hardware run on the dev PC, 2026-12-01 (local build, not a release)
 
 What ran: `target\release\procon-bridge.exe` of app 0.3.0 built locally with `npm run tauri build -- --no-bundle`
