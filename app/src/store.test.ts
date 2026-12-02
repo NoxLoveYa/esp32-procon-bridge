@@ -5,6 +5,7 @@
  * `npm test` bundles and runs it.
  */
 import assert from "node:assert/strict";
+import { version as APP_VERSION } from "../package.json";
 
 // A page without a window: the store only needs a localStorage.
 const mem = new Map<string, string>();
@@ -58,7 +59,7 @@ let mock = await boot();
 assert.equal(state().bridge?.phase, "streaming", "get_state is read");
 assert.equal(state().settings?.mapping.layout, "positional", "get_settings is read");
 assert.deepEqual(state().schema.map((k) => k.name), ["gap", "mode", "gyro", "sniff"], "the schema is read");
-assert.equal(state().firmware?.bundled?.version, "0.4.0", "firmware_info is read");
+assert.equal(state().firmware?.bundled?.version, APP_VERSION, "firmware_info is read");
 assert.equal(state().autostart, false);
 assert.equal(state().ui.section, "live");
 
@@ -372,10 +373,10 @@ const S3_SENTENCE = "ESP32-S3 has Bluetooth LE only, not Bluetooth Classic, whic
   // the Rust firmware reports its board, version, implementation and BD address at once
   mock = await boot("streaming");
   let b = state().bridge!;
-  assert.deepEqual([b.esp!.info!.implementation, b.esp!.info!.version, b.esp!.info!.board_id, b.esp!.protocol], ["rust", "0.4.0", "esp32-devkit", 2]);
+  assert.deepEqual([b.esp!.info!.implementation, b.esp!.info!.version, b.esp!.info!.board_id, b.esp!.protocol], ["rust", APP_VERSION, "esp32-devkit", 2]);
   assert.equal(b.esp!.info!.bd_addr, "7C:BB:8A:13:D7:21");
   assert.equal(b.esp!.info!.build_tag, "8950b84");
-  assert.equal(b.esp!.firmware, "0.4.0", "the version comes from INFO");
+  assert.equal(b.esp!.firmware, APP_VERSION, "the version comes from INFO");
   assert.deepEqual([b.board!.id, b.board!.source, b.board!.known], ["esp32-devkit", "firmware", true]);
   assert.equal(b.detect.status, "idle");
   assert.deepEqual(state().firmware!.boards.map((x) => x.id), ["esp32-devkit"], "firmware_info lists the boards of the registry");
@@ -418,7 +419,7 @@ const S3_SENTENCE = "ESP32-S3 has Bluetooth LE only, not Bluetooth Classic, whic
   mock.advance(20_000);
   await flashedNew;
   await run(mock, 1200);
-  assert.deepEqual([state().bridge!.esp!.info!.implementation, state().bridge!.esp!.firmware], ["rust", "0.4.0"], "INFO gives the version: no reboot needed");
+  assert.deepEqual([state().bridge!.esp!.info!.implementation, state().bridge!.esp!.firmware], ["rust", APP_VERSION], "INFO gives the version: no reboot needed");
   assert.ok(useLog.getState().lines.every((l) => !/procon-bridge .* boot/.test(l.text)), "no boot line was needed");
   mock.dispose();
 
@@ -669,7 +670,7 @@ await flashed;
 assert.deepEqual([...new Set(stages)], ["connecting", "writing", "verifying", "resetting", "done"], "stages in order, no erase without the box");
 await tick(); // firmware_info is read again after the "done" event
 assert.equal(state().flash?.stage, "done", "the store keeps the last progress");
-assert.equal(state().firmware?.device, "0.4.0", "the device version is known after a flash");
+assert.equal(state().firmware?.device, APP_VERSION, "the device version is known after a flash");
 assert.notEqual(state().bridge!.phase, "flashing", "flashing ends");
 // progress is at most 10 Hz
 {

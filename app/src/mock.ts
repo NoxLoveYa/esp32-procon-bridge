@@ -20,6 +20,7 @@ import type {
   Transport,
   WindowControls,
 } from "./api";
+import { version as APP_VERSION } from "../package.json";
 import { combineSticks, MockTouch, touchBytes } from "./mockTouch";
 import { switchImu, type Motion } from "./ui/motion";
 import { PS_BIT, type PadButton } from "./ui/pad";
@@ -74,7 +75,7 @@ export interface World {
   stalled: boolean;
   /** The next flash fails to reach the ROM bootloader. */
   flashFails: boolean;
-  /** What runs on the board: the C firmware 0.3.0 and the Rust 0.4.0 (the bundle's) answer INFO; 0.2.x (legacy) does not. */
+  /** What runs on the board: the C firmware 0.3.0 and the Rust one (the bundle's) answer INFO; 0.2.x (legacy) does not. */
   fw: "c" | "rust" | "legacy";
   /** The chip behind the USB-serial bridge. An ESP32-S3 cannot run the bridge. */
   chip: "esp32" | "esp32s3";
@@ -109,7 +110,8 @@ const OMEGA: PadInfo = { path: "\\\\?\\hid#vid_1b1c&pid_3a29&col01#mock", name: 
 const PORT: PortInfo = { name: "COM5", vid: 0x10c4, pid: 0xea60, description: "Silicon Labs CP210x USB to UART Bridge", serial: "0001" };
 const PC_MODE_HINT = "The SCUF receiver is in PC mode: switch it to PS5 mode for gyro.";
 
-const FW_VERSION = "0.4.0";
+/** The firmware of a release carries the app's version (`scripts/version.mjs` keeps them equal), so the mock reads it from package.json. */
+const FW_VERSION = APP_VERSION;
 const DEVKIT = "esp32-devkit";
 const DEVKIT_NAME = "ESP32 DevKit (ESP32-WROOM-32)";
 const SEGMENTS = [
@@ -117,7 +119,7 @@ const SEGMENTS = [
   { file: `${DEVKIT}/partitions.bin`, offset: 0x8000, sha256: "5b1e44c0a97d3f28e6b0a41c9d57e2f38a60c4b1d9e7f5a32c80b6d14e9a7c53" },
   { file: `${DEVKIT}/firmware.bin`, offset: 0x10000, sha256: "c3a87d51e0f2946b8d1c5a73e9f04b26a8d3c7e1f5902b64a0d8e3c7b15f9a42" },
 ];
-/** The bundle of the app: the Rust firmware 0.4.0, one image set per board (schema 2). */
+/** The bundle of the app: the Rust firmware of the app's version, one image set per board (schema 2). */
 const MANIFEST: FirmwareManifest = {
   version: FW_VERSION,
   git: "a1b2c3d",

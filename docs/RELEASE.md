@@ -4,8 +4,9 @@ How a release of the desktop app ([`app/`](../app/README.md)) is built and publi
 is still unrecorded. Back to the [project README](../README.md). The design behind it is
 [APP-DESIGN.md](APP-DESIGN.md) section 2.4 and work package WP9.
 
-> Status: the releases so far are `v0.4.0` and `v0.5.0`. Their drafts were built by CI on 2026-12-01 and are not
-> published yet. The record at the end of this file holds only what a build and a run showed; nothing in it is filled
+> Status: the releases so far are [`v0.4.0`](https://github.com/NoxLoveYa/esp32-procon-bridge/releases/tag/v0.4.0)
+> (published 2026-12-01 17:55 UTC) and [`v0.5.0`](https://github.com/NoxLoveYa/esp32-procon-bridge/releases/tag/v0.5.0)
+> (published 2026-12-01 23:37 UTC, the latest). CI built their drafts on 2026-12-01. The record at the end of this file holds only what a build and a run showed; nothing in it is filled
 > in from memory.
 
 ## What a release holds
@@ -65,13 +66,13 @@ src-tauri/firmware/
 
    ```powershell
    cd app
-   node scripts/version.mjs set 0.4.0
+   node scripts/version.mjs set X.Y.Z
    node scripts/version.mjs check
    ```
 
    The CI job `app-version` runs `check` on every push and pull request.
 2. **Changelog.** Move the finished entries of `## [Unreleased]` in [CHANGELOG.md](../CHANGELOG.md) under a new
-   `## [0.4.0] - <date>` heading and add its link reference at the bottom.
+   `## [X.Y.Z] - <date>` heading and add its link reference at the bottom.
 3. **Green CI.** Open a pull request or push to `main` and wait for every job of
    [`ci.yml`](../.github/workflows/ci.yml): `app-windows` builds the same installer and portable zip a release
    does and uploads them as the artifact `procon-bridge-windows`.
@@ -82,13 +83,13 @@ src-tauri/firmware/
 5. **Tag and push** (a person does this; the workflow never creates a tag):
 
    ```powershell
-   git tag v0.4.0
-   git push origin v0.4.0
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
    ```
 
    The first step of the Windows job fails when the tag and the version in the files differ
-   (`node scripts/version.mjs check --tag v0.4.0`). A tag with a hyphen (`v0.4.0-rc.1`) makes a pre-release; the
-   version in the files must then be `0.4.0-rc.1` too.
+   (`node scripts/version.mjs check --tag vX.Y.Z`). A tag with a hyphen (`vX.Y.Z-rc.1`) makes a pre-release; the
+   version in the files must then be `X.Y.Z-rc.1` too.
 6. **Publish.** Open the draft release, replace the placeholder notes with the changelog entry, check the files
    and `SHA256SUMS.txt`, and publish. Delete the draft and the tag if something is wrong; a published
    tag is not moved.
@@ -168,7 +169,7 @@ SHA-256, what was run (CI run link, local build, installer on a clean user accou
 hardware checklist of [APP-DESIGN.md](APP-DESIGN.md) section 12.3 and the latency comparison with the Python bridge
 (work package WP10) are recorded in this file and in [LATENCY.md](LATENCY.md).
 
-### v0.4.0, draft release, 2026-12-01 (built by CI, not published)
+### v0.4.0, published 2026-12-01 17:55 UTC (built by CI as a draft)
 
 - Commits: `f24bf63` `chore(release): 0.4.0`, then `96ce991` `fix(release): update firmware lock for 0.4.0` (the
   firmware lock now names the path crates at 0.4.0; `ci.yml` run 46698660283 failed on `--locked` before it).
@@ -177,8 +178,8 @@ hardware checklist of [APP-DESIGN.md](APP-DESIGN.md) section 12.3 and the latenc
   all 9 jobs passed.
 - Release: [run 46702052600](https://github.com/NoxLoveYa/esp32-procon-bridge/actions/runs/46702052600), all 4 jobs
   passed (`boards (validate, matrix)`, `firmware build (esp32-devkit)`, `app build (windows)`, `draft GitHub release`).
-- Draft: [v0.4.0](https://github.com/NoxLoveYa/esp32-procon-bridge/releases/tag/untagged-bc4718dff18eb1d73376),
-  `isDraft` true. Files, with the SHA-256 the release reports:
+- Release: [v0.4.0](https://github.com/NoxLoveYa/esp32-procon-bridge/releases/tag/v0.4.0), published 2026-12-01
+  17:55 UTC (it was a draft when built). Files, with the SHA-256 the release reports:
 
   | File | Bytes | SHA-256 |
   |---|---|---|
@@ -190,10 +191,10 @@ hardware checklist of [APP-DESIGN.md](APP-DESIGN.md) section 12.3 and the latenc
 - Firmware manifest (checked after download): schema 2, `impl` `rust`, `version` `0.4.0`, `git` `96ce991`, protocol 2,
   board `esp32-devkit` (4MB): `bootloader.bin` at 4096 (18320 bytes), `partitions.bin` at 32768 (3072 bytes),
   `firmware.bin` at 65536 (821104 bytes).
-- Not run: the installer on a clean user account, the release exe on the hardware, the release notes (step 6 above
-  is still to do). The release is still a draft.
+- Not run: the installer on a clean user account, the release exe on the hardware. Published by hand after the
+  build (step 6 above).
 
-### v0.5.0, draft release, 2026-12-01 (built by CI, not published)
+### v0.5.0, published 2026-12-01 23:37 UTC (built by CI as a draft)
 
 - Commits: `d10b34d` `feat(app): show the gyro on the live controller` (the last of the five commits pushed to `main`
   after `3fc7a63`, pushed as `3fc7a63..d10b34d`), then `a33b622` `chore(release): 0.5.0` (the version in all places,
@@ -209,8 +210,8 @@ hardware checklist of [APP-DESIGN.md](APP-DESIGN.md) section 12.3 and the latenc
   all 9 jobs passed.
 - Release: [run 46770457201](https://github.com/NoxLoveYa/esp32-procon-bridge/actions/runs/46770457201), all 4 jobs
   passed (`boards (validate, matrix)`, `firmware build (esp32-devkit)`, `app build (windows)`, `draft GitHub release`).
-- Draft: [v0.5.0](https://github.com/NoxLoveYa/esp32-procon-bridge/releases/tag/untagged-dbb32d86e8df3a895ed5),
-  `isDraft` true. Files, with the SHA-256 the release reports (the firmware zip checked against the downloaded file):
+- Release: [v0.5.0](https://github.com/NoxLoveYa/esp32-procon-bridge/releases/tag/v0.5.0), published 2026-12-01
+  23:37 UTC, the latest (it was a draft when built). Files, with the SHA-256 the release reports (the firmware zip checked against the downloaded file):
 
   | File | Bytes | SHA-256 |
   |---|---|---|
@@ -222,8 +223,8 @@ hardware checklist of [APP-DESIGN.md](APP-DESIGN.md) section 12.3 and the latenc
 - Firmware manifest (checked after download): schema 2, `impl` `rust`, `version` `0.5.0`, `git` `cb5b5d3`, protocol 2,
   board `esp32-devkit` (4MB): `bootloader.bin` at 4096 (18320 bytes), `partitions.bin` at 32768 (3072 bytes, SHA-256
   `a11982a2...ee98a`, the frozen one), `firmware.bin` at 65536 (824976 bytes, SHA-256 `7b5e752c...b7de`).
-- Not run: the installer on a clean user account, the release exe on the hardware, the release notes (step 6 above
-  is still to do). The release is still a draft.
+- Not run: the installer on a clean user account, the release exe on the hardware. Published by hand after the
+  build (step 6 above).
 
 ### Hardware run on the dev PC, 2026-12-01 (local build, not a release)
 
