@@ -1020,7 +1020,7 @@ dependencies = [
 
 [[package]]
 name = "procon-boards"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1029,7 +1029,7 @@ dependencies = [
 
 [[package]]
 name = "procon-firmware"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "critical-section",
  "embuild",
@@ -1043,7 +1043,7 @@ dependencies = [
 
 [[package]]
 name = "procon-fw-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "critical-section",
  "procon-protocol",
@@ -1051,7 +1051,7 @@ dependencies = [
 
 [[package]]
 name = "procon-protocol"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "serde",
  "thiserror 2.0.21",

@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "bridge-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "bridge-core",
  "crossbeam-channel",
@@ -1242,7 +1242,7 @@ checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
 
 [[package]]
 name = "firmware-flash"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "espflash",
  "procon-boards",
@@ -3137,7 +3137,7 @@ dependencies = [
 
 [[package]]
 name = "procon-boards"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "esp-idf-part",
  "serde",
@@ -3148,7 +3148,7 @@ dependencies = [
 
 [[package]]
 name = "procon-bridge"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "bridge-core",
  "firmware-flash",
@@ -3167,7 +3167,7 @@ dependencies = [
 
 [[package]]
 name = "procon-fw-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "critical-section",
  "procon-fw-core",
@@ -3178,7 +3178,7 @@ dependencies = [
 
 [[package]]
 name = "procon-protocol"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "proptest",
  "serde",

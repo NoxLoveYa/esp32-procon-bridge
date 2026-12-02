@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-02
+
 ### Fixed
 
 - Firmware: the Switch dropped the controller every few seconds while Bluetooth audio (headphones) was connected to it.
@@ -266,7 +268,8 @@ Switch 2.**
 - Rumble is best effort and not implemented over Bluetooth-connected controllers.
 - The ESP32 cannot wake a sleeping console.
 
-[Unreleased]: https://github.com/NoxLoveYa/esp32-procon-bridge/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/NoxLoveYa/esp32-procon-bridge/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/NoxLoveYa/esp32-procon-bridge/releases/tag/v0.5.1
 [0.5.0]: https://github.com/NoxLoveYa/esp32-procon-bridge/releases/tag/v0.5.0
 [0.4.0]: https://github.com/NoxLoveYa/esp32-procon-bridge/releases/tag/v0.4.0
 [0.2.0]: https://github.com/NoxLoveYa/esp32-procon-bridge/releases/tag/v0.2.0
