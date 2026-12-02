@@ -25,6 +25,10 @@ impl Flag {
     pub fn set(&self, v: bool) {
         self.0.store(v, Ordering::Release);
     }
+    /// Set it and return what it was.
+    pub fn swap(&self, v: bool) -> bool {
+        self.0.swap(v, Ordering::AcqRel)
+    }
 }
 
 /// A `volatile uint32_t`.
@@ -131,6 +135,9 @@ pub(crate) struct Peer {
     pub host: [u8; 6],
     pub link_addr: [u8; 6],
     pub sniff_cleared: bool,
+    /// BTA's own power manager is kept out of this link's mode changes (`StackQuirks::pm_quiet`): sniff is
+    /// allowed in the controller, so the Switch decides alone.
+    pub pm_quiet: bool,
 }
 
 /// Which cadence the send task follows (`PHASE_*`).
@@ -275,6 +282,28 @@ pub(crate) struct Flags {
     pub sniff_enforce_ms: Cnt,
     pub sniff_enforce_tries: Cnt,
 
+    /// Power saving auto (key 0x04 = 2), see `sniff.rs`: the Switch put this link into a long sniff, which is
+    /// accepted for the rest of the link. Reset per connection.
+    pub sniff_accepted: Flag,
+    /// Auto: which decision the last LOG line told (`SNIFF_VIEW_*`), so a change is logged once. Per connection.
+    pub sniff_view: Byte,
+    /// Auto: links that the Switch ended after a refused sniff taught the firmware to accept sniff on every
+    /// link. Not per connection: ends with standby, the Switch holding the link active, a CONFIG of key 0x04
+    /// or 0xFF, or a reset.
+    pub sniff_learned: Flag,
+    /// Time (ms, never 0) sniff was last refused or cleared on this link, 0 = not on this one.
+    pub sniff_refused_ms: Cnt,
+    /// Links ended by the Switch after a refused sniff, counted from `sniff_strike_ms` (ms, never 0).
+    pub sniff_strikes: Byte,
+    pub sniff_strike_ms: Cnt,
+    /// Since when the learned link has been active while streaming (ms, never 0), 0 = not active or not
+    /// learned.
+    pub sniff_active_ms: Cnt,
+    /// Pacing (see `Bridge::sniff_pace_ms`): the sniff interval of the link, in slots, that the pace keeps
+    /// after the link left sniff, until `sniff_pace_until_ms` (ms, never 0; 0 = no hold running).
+    pub sniff_pace_slots: Cnt,
+    pub sniff_pace_until_ms: Cnt,
+
     pub accepted_total: Cnt,
     /// `status << 16 | reason << 8 | report type` of the last refused send.
     pub last_refusal: Cnt,
@@ -355,6 +384,15 @@ impl Flags {
             pause_start_ms: Cnt::new(0),
             sniff_enforce_ms: Cnt::new(0),
             sniff_enforce_tries: Cnt::new(0),
+            sniff_accepted: Flag::new(false),
+            sniff_view: Byte::new(0),
+            sniff_learned: Flag::new(false),
+            sniff_refused_ms: Cnt::new(0),
+            sniff_strikes: Byte::new(0),
+            sniff_strike_ms: Cnt::new(0),
+            sniff_active_ms: Cnt::new(0),
+            sniff_pace_slots: Cnt::new(0),
+            sniff_pace_until_ms: Cnt::new(0),
             accepted_total: Cnt::new(0),
             last_refusal: Cnt::new(0),
             conn_epoch: Cnt::new(0),

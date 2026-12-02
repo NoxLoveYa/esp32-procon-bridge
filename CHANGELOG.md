@@ -5,6 +5,23 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Firmware: the Switch dropped the controller every few seconds while Bluetooth audio (headphones) was connected to it.
+  The Switch then asks for a 24-slot (15 ms) sniff instead of its usual 8 slots, and the firmware's default of keeping
+  the link always active refused it, so the Switch ended the link (`acl disconnected, reason 0x113`) again and again. The
+  new automatic power-saving default (CONFIG key 0x04 = 2, "Auto") accepts a long sniff and keeps the full report rate
+  otherwise; `Off` (0, the old default) and `On` (1) are still there. The Bluetooth power saving setting in the app is
+  now Off / Auto / On; a board with firmware older than 0.5.1 rejects Auto and the app says so. Also: the firmware drops a
+  stale Bluetooth power-manager marker of the previous link (`power command pending on 0x81` next to `acl 0x80`). See
+  `docs/PROTOCOL.md`, "Firmware behaviour: sniff, power saving auto".
+- Firmware: headphones connected to the Switch left the link stuck 1 to 2 s after the Switch left a 24-slot sniff (every
+  report refused, watchdog repair, drop, restart: about 25 s of drops per connection). Bluedroid's own power manager asked
+  for a 10..18 slot sniff after every report and woke the Switch's 24-slot one to get it; with sniff allowed (Auto, On) it is
+  now kept out of the link's mode changes, reports follow the sniff interval (one per 15 ms in a 24-slot sniff, kept for a
+  second after the link leaves sniff), and a controller that returns no packet is restarted at 2.5 s instead of 4.5 s. Also:
+  turning Auto on while the link already sniffs 16 slots or more accepts it (it used to refuse an 18-slot sniff).
+
 ## [0.5.0] - 2026-12-01
 
 ### Added

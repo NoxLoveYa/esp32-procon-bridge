@@ -235,6 +235,15 @@ pub trait StackQuirks {
     /// BTC. Allow or forbid sniff, park and hold on the live link to `peer`
     /// (`bta_sys_set_policy` / `bta_sys_clear_policy`); forbidding also wakes a sniffing link.
     fn set_peer_sniff(&self, _allow: bool, _peer: [u8; 6]) {}
+    /// BTC. Keep Bluedroid's own power manager out of this link's mode changes while the controller keeps
+    /// accepting the sniff requests of the peer: BTA's per-peer policy loses sniff (its power manager then
+    /// ignores its own sniff requests, `bta_dm_pm.c:631`), the controller's keeps it. Without this BTA asks
+    /// for a 10..18 slot sniff after every report sent (`bta_hd_send_report_act`: busy, idle), and wakes a
+    /// 24 slot sniff of the Switch to do it. Does not wake the link. `false` when the stack has no record of the
+    /// link (yet): the caller tries again at its next policy call.
+    fn pm_quiet(&self, _peer: [u8; 6]) -> bool {
+        false
+    }
     /// BTM's power-mode record of the link (diagnostics).
     fn pm_state(&self, _peer: [u8; 6]) -> PmState {
         PmState::default()

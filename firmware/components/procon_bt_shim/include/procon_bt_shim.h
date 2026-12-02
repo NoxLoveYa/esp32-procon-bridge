@@ -38,6 +38,16 @@ bool shim_run(void (*fn)(void *), void *arg);
  */
 void shim_set_peer_sniff(bool allow, const uint8_t peer[6]);
 
+/*
+ * Keep Bluedroid's own power manager out of the power-mode changes of the live link to peer, while the
+ * controller keeps accepting the peer's sniff requests: sniff (and park) leave BTA's per-peer link policy,
+ * the policy written to the controller keeps sniff. BTA's HID device profile asks for a 10..18 slot sniff
+ * after every report (bta_hd_send_report_act: bta_sys_busy, bta_sys_idle) and wakes a longer sniff of the
+ * Switch to get it; bta_dm_pm_set_mode ignores the request when BTA's own record has no sniff. Does not
+ * wake the link. BTC task. False when BTA has no record of the link (the caller tries again later).
+ */
+bool shim_pm_quiet(const uint8_t peer[6]);
+
 /* BTM's power-mode record of the live link to peer (read only, racy by nature: diagnostics). state is
  * BTM_PM_STS_*: 0 active, 1 hold, 2 sniff, 3 park, 4 ssr, 5 pending (bit 0x80: a command is stored behind it);
  * pend_handle is the ACL handle that has a power command in flight (0xFFFF = none). False when the

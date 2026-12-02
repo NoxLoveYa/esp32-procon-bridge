@@ -5,7 +5,7 @@ import type { BridgeState, ConfigKeyDef, Settings } from "../api";
  * set. It is not a setting of its own, and the firmware's defaults are never copied into the app: a key nobody set is not in
  * `settings.esp`, so the board's own default applies, now and after a firmware update. It is worked out from the keys that are set,
  * and picking one writes (or removes) the same `esp.<key>` edits as any other change, so `settings.json` says what the person chose.
- *   - Lowest latency: nothing set (the board's own defaults).
+ *   - Lowest latency: nothing set (the board's own defaults; the power saving of those is Auto since firmware 0.5.1).
  *   - Battery saver: only `sniff: 1` set.
  *   - Custom: any other key set. Picking it is not possible; it appears when it is the case.
  * No React in here.
@@ -16,10 +16,10 @@ export type EspValues = Record<EspKey, number>;
 
 /**
  * What the firmware does for a key nobody set (`PROCON_CFG_*` in `procon-fw-core` `tunables.rs`, docs/V2-DESIGN.md): gap 6 ms,
- * send mode 1 (on arrival), gyro scaling 2 (always), Bluetooth sniff 0 (off). Only for showing the value in force before the board has
- * reported its own: it is never sent.
+ * send mode 1 (on arrival), gyro scaling 2 (always), Bluetooth sniff 2 (auto; 0, off, before firmware 0.5.1, which then reports its
+ * own 0 and wins over this). Only for showing the value in force before the board has reported its own: it is never sent.
  */
-export const FIRMWARE_DEFAULTS: EspValues = { gap: 6, mode: 1, gyro: 2, sniff: 0 };
+export const FIRMWARE_DEFAULTS: EspValues = { gap: 6, mode: 1, gyro: 2, sniff: 2 };
 
 export type ProfileId = "lowest" | "battery" | "custom";
 export type PresetId = Exclude<ProfileId, "custom">;
@@ -44,8 +44,21 @@ export const ESP_LABELS: Record<EspKey, string> = {
 const ESP_OPTION_LABELS: Partial<Record<EspKey, Record<number, string>>> = {
   mode: { 0: "Steady rhythm", 1: "As input arrives" },
   gyro: { 0: "Off", 1: "Only when slow", 2: "Always" },
-  sniff: { 0: "Off", 1: "On" },
+  sniff: { 0: "Off", 1: "On", 2: "Auto" },
 };
+
+/** Bluetooth power saving is shown as Off, Auto, On: the order of the three choices, not of their numbers (0 off, 1 on, 2 auto). */
+export const SNIFF_ORDER: readonly number[] = [0, 2, 1];
+
+/**
+ * The choices of the power-saving control: the values the schema lists in the order above (a value the schema has that this app does not
+ * know comes last), with their plain labels. A board that lists only 0 and 1 gives two choices.
+ */
+export function sniffChoices(def: ConfigKeyDef): { value: string; label: string }[] {
+  const have = def.options.map(([v]) => v);
+  const order = [...SNIFF_ORDER.filter((v) => have.includes(v)), ...have.filter((v) => !SNIFF_ORDER.includes(v))];
+  return order.map((v) => ({ value: String(v), label: optionLabel(def, v) }));
+}
 
 const isKey = (k: string): k is EspKey => (ESP_KEYS as readonly string[]).includes(k);
 

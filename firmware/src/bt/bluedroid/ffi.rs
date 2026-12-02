@@ -96,6 +96,13 @@ pub fn set_peer_sniff(allow: bool, peer: &BdAddr) {
     unsafe { shim::shim_set_peer_sniff(allow, peer.as_ptr()) }
 }
 
+/// Keep BTA's own power manager out of the power-mode changes of the link to `peer`; the controller keeps
+/// accepting the peer's sniff requests. `false` when the stack has no record of the link. BTC task only.
+pub fn pm_quiet(peer: &BdAddr) -> bool {
+    // SAFETY: `peer` points to 6 readable bytes for the call.
+    unsafe { shim::shim_pm_quiet(peer.as_ptr()) }
+}
+
 /// BTM's power-mode record of the link to `peer`. `known` is false when the link is unknown; the pending
 /// handle is filled either way. Racy: diagnostics.
 pub fn pm_state(peer: &BdAddr) -> PmState {

@@ -261,6 +261,46 @@ pub fn cases_from_json(text: &str) -> Vec<StoredCase> {
 
 // ---- the Rust side ----
 
+/// What `CFG_ALLOW_SNIFF` was in the C firmware's `config.h` (frozen in `c_parity_defaults.json`). The
+/// Rust default is 2 (auto) since 0.5.1; the frozen list keeps the C value, see `tests/golden/README.md`
+/// and `tests/sniff_auto_fixture.rs`.
+pub const C_ALLOW_SNIFF_DEFAULT: u32 = 0;
+
+/// What changed in a frozen C case on purpose in 0.5.1: key 0x04 (sniff) got a third value (2 = auto, so 2 is
+/// no longer rejected and a value above 1 is no longer out of range) and a new default (2), which key 0xFF
+/// restores and `sanitize` puts in place of a bad value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Changed {
+    /// The answer is the C one.
+    No,
+    /// Only the sniff column of the answer differs: the replay compares the rest.
+    Column(usize),
+    /// The whole answer differs (value 2 of key 0x04 was rejected, it is set now).
+    Whole,
+}
+
+/// How a frozen case of `rt_config.c` stands against 0.5.1. The frozen file stays as it is;
+/// `tests/golden/sniff_auto_rtcfg.json` holds the new answers, worked out by hand, and `c_frozen.rs` leaves
+/// out exactly what changed (tests/golden/README.md, step 2).
+pub fn changed_in_0_5_1(case: &StoredCase) -> Changed {
+    match case.kind {
+        Kind::RtcfgApply => {
+            let (key, value) = (case.input[4].int(), case.input[5].int());
+            if key == 0x04 && value == 2 {
+                Changed::Whole
+            } else if key == 0xFF {
+                Changed::Column(4) // the reset restores a sniff of 2, C restored 0
+            } else {
+                Changed::No
+            }
+        }
+        // A sniff of 2 or more was out of range in C and became the default, 0; now 2 is valid and the
+        // rest is replaced by 2.
+        Kind::RtcfgSanitize if case.input[3].int() >= 2 => Changed::Column(3),
+        _ => Changed::No,
+    }
+}
+
 /// The C defaults list of `c_defaults()` in `probe.c`, from the Rust constants.
 fn rust_defaults() -> Vec<Obs> {
     let t = Tunables::DEFAULT;
@@ -270,7 +310,7 @@ fn rust_defaults() -> Vec<Obs> {
         u32::from(c.min_gap_ms),
         u32::from(c.send_mode),
         u32::from(c.gyro_mode),
-        u32::from(c.allow_sniff),
+        C_ALLOW_SNIFF_DEFAULT,
         t.battery_byte,
         t.spi_serial,
         t.imu_report_ms,

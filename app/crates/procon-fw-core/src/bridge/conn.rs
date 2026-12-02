@@ -95,11 +95,18 @@ impl<P: Platform> Bridge<P> {
         f.sniff_entries.set(0);
         f.sniff_entries_logged.set(0);
         f.sniff_forced.set(false);
+        f.sniff_accepted.set(false); // auto decides again on every link; what it learned stays
+        f.sniff_view.set(0);
+        f.sniff_refused_ms.set(0);
+        f.sniff_active_ms.set(0);
+        f.sniff_pace_slots.set(0);
+        f.sniff_pace_until_ms.set(0);
         f.pause_done.set(false);
         f.pause_active.set(false);
         self.peer.with(|p| {
             p.link_addr = addr;
             p.sniff_cleared = false; // a new ACL link starts with BTA's full default policy
+            p.pm_quiet = false;
         });
         self.counters.with(|c| {
             c.txq.reset();

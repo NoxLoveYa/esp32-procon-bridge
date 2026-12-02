@@ -14,7 +14,7 @@ const SCHEMA: ConfigKeyDef[] = [
   def({ id: 1, name: "gap", min: 1, max: 100, label: "Report gap" }),
   def({ id: 2, name: "mode", min: 0, max: 1, label: "Send mode", options: [[0, "Fixed cadence"], [1, "On arrival"]] }),
   def({ id: 3, name: "gyro", min: 0, max: 2, label: "Gyro scaling", options: [[0, "Off"], [1, "Above 15 ms"], [2, "Always"]] }),
-  def({ id: 4, name: "sniff", min: 0, max: 1, label: "Power saving", options: [[0, "Off (lowest latency)"], [1, "Allowed (power saving)"]], applies: "next-connection" }),
+  def({ id: 4, name: "sniff", min: 0, max: 2, label: "Power saving", options: [[0, "Off (lowest latency)"], [1, "On (power saving)"], [2, "Auto"]], applies: "next-connection" }),
 ];
 
 const ok = (path: string, value: unknown, schema = SCHEMA) => assert.equal(validateSetting(path, value, schema), null, `${path} = ${String(value)} is accepted`);

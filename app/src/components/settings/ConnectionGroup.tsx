@@ -12,6 +12,7 @@ import {
   profileOf,
   profileText,
   setKeys,
+  sniffChoices,
   type EspKey,
   type PresetId,
 } from "../../ui/profile";
@@ -20,11 +21,14 @@ import { Icon } from "../Icon";
 import { NumberField } from "../NumberField";
 import { Segmented } from "../Segmented";
 import { Select } from "../Select";
-import { Switch } from "../Switch";
 import { Row } from "./Row";
 import type { GroupProps } from "./types";
 
 const PLAIN: readonly string[] = ["gap", "mode", "gyro", "sniff"];
+
+/** What the three power-saving choices do, in the words of the group: Auto is the board's default since firmware 0.5.1. */
+const SNIFF_HELP =
+  "Off: lowest latency. Auto: saves power only when the Switch needs the air time (Bluetooth headphones, more controllers). On: always saves power and adds delay. Applies at the next connection.";
 
 /**
  * Under the control of a board key: "board default" while nobody set it (the value above is the one in force), or the "Use board
@@ -132,11 +136,8 @@ export function ConnectionGroup({ show }: GroupProps) {
       {show("mode") && mode && <Row id="mode">{select(mode, "mode")}</Row>}
       {show("gyro") && gyro && <Row id="gyro">{select(gyro, "gyro")}</Row>}
       {show("sniff") && sniff && (
-        <Row id="sniff">
-          <div className="sw-line">
-            <Switch on={eff.sniff === 1} label={ESP_LABELS.sniff} onChange={(on) => editSetting("esp.sniff", on ? 1 : 0)} />
-            <small className="dim">{eff.sniff === 1 ? "On · saves power" : "Off · lowest latency"}</small>
-          </div>
+        <Row id="sniff" help={SNIFF_HELP}>
+          <Segmented label={ESP_LABELS.sniff} value={String(eff.sniff)} options={sniffChoices(sniff)} onChange={(v) => editSetting("esp.sniff", Number(v))} />
           <BoardDefault name="sniff" label={ESP_LABELS.sniff} isSet={isSet("sniff")} />
         </Row>
       )}

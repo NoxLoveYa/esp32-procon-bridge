@@ -644,7 +644,7 @@ mod tests {
         let mut s = Settings::default();
         assert_eq!(
             s.set_esp("speed", 3).unwrap_err().to_string(),
-            "unknown ESP32 setting 'speed': use gap=1..100, mode=0..1, gyro=0..2, sniff=0..1"
+            "unknown ESP32 setting 'speed': use gap=1..100, mode=0..1, gyro=0..2, sniff=0..2"
         );
         s.esp.insert("speed".into(), 3);
         assert!(matches!(s.validate(), Err(SettingsError::UnknownEspKey(_))));
@@ -1169,6 +1169,7 @@ mod tests {
         assert_eq!(parse_set("mode=1"), Ok(vec![(CFG_MODE, 1)]));
         assert_eq!(parse_set("gyro=2"), Ok(vec![(CFG_GYRO, 2)]));
         assert_eq!(parse_set("sniff=1"), Ok(vec![(CFG_SNIFF, 1)]));
+        assert_eq!(parse_set("sniff=2"), Ok(vec![(CFG_SNIFF, 2)]), "auto");
         assert_eq!(parse_set("reset"), Ok(vec![(CFG_RESET, 0)]));
         assert_eq!(parse_set("reset=1"), Ok(vec![(CFG_RESET, 0)]));
         assert_eq!(parse_set(" GAP = 15 "), Ok(vec![(CFG_GAP, 15)]));
@@ -1181,7 +1182,7 @@ mod tests {
     #[test]
     fn parse_set_rejects_bad_input() {
         for text in [
-            "gap=0", "gap=101", "mode=2", "gyro=3", "sniff=2", "gap=-1", "gap", "gap=", "gap=x",
+            "gap=0", "gap=101", "mode=2", "gyro=3", "sniff=3", "gap=-1", "gap", "gap=", "gap=x",
             "speed=3", "reset=x", "", ",",
         ] {
             assert!(parse_set(text).is_err(), "{text:?} should be refused");
@@ -1197,7 +1198,7 @@ mod tests {
         );
         assert_eq!(
             parse_set("speed=3").unwrap_err(),
-            "unknown key 'speed': use gap=1..100, mode=0..1, gyro=0..2, sniff=0..1 or reset"
+            "unknown key 'speed': use gap=1..100, mode=0..1, gyro=0..2, sniff=0..2 or reset"
         );
         assert_eq!(
             parse_set("reset=x").unwrap_err(),

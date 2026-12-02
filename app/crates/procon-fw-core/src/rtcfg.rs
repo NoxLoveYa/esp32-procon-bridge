@@ -9,7 +9,14 @@ pub const MIN_GAP_MIN: u16 = 1;
 pub const MIN_GAP_MAX: u16 = 100;
 pub const SEND_MODE_MAX: u16 = 1;
 pub const GYRO_MODE_MAX: u16 = 2;
-pub const ALLOW_SNIFF_MAX: u16 = 1;
+pub const ALLOW_SNIFF_MAX: u16 = 2;
+
+/// Key 0x04, 0: always active. Sniff is refused once streaming runs (firmware 0.5.0 and older default).
+pub const SNIFF_ACTIVE: u32 = 0;
+/// Key 0x04, 1: allow the sniff the Switch asks for.
+pub const SNIFF_ALLOW: u32 = 1;
+/// Key 0x04, 2: auto, the default since 0.5.1. See `bridge::sniff`.
+pub const SNIFF_AUTO: u32 = 2;
 
 /// Number of stored keys (0x01..0x04).
 pub const KEY_COUNT: usize = 4;
@@ -26,6 +33,7 @@ pub struct RtCfg {
     pub send_mode: u8,
     /// 0 none, 1 only above 15 ms, 2 always.
     pub gyro_mode: u8,
+    /// 0 always active, 1 allow sniff, 2 auto.
     pub allow_sniff: u8,
 }
 
@@ -140,7 +148,7 @@ mod tests {
         assert_eq!(c.min_gap_ms, 6);
         assert_eq!(c.send_mode, 1);
         assert_eq!(c.gyro_mode, 2);
-        assert_eq!(c.allow_sniff, 0);
+        assert_eq!(c.allow_sniff, 2, "auto since 0.5.1");
         // and every default is itself in range
         assert!(RtCfg::valid(CFG_GAP, c.min_gap_ms));
         assert!(RtCfg::valid(CFG_MODE, u16::from(c.send_mode)));
@@ -172,8 +180,10 @@ mod tests {
 
         assert!(RtCfg::valid(CFG_SNIFF, 0));
         assert!(RtCfg::valid(CFG_SNIFF, 1));
-        assert!(!RtCfg::valid(CFG_SNIFF, 2));
+        assert!(RtCfg::valid(CFG_SNIFF, 2), "auto");
+        assert!(!RtCfg::valid(CFG_SNIFF, 3));
         assert!(!RtCfg::valid(CFG_SNIFF, 257));
+        assert!(!RtCfg::valid(CFG_SNIFF, 0xFFFF));
     }
 
     #[test]
@@ -209,7 +219,8 @@ mod tests {
         assert_eq!(c.apply(CFG_GAP, 101, &D), RtCfgResult::Rejected);
         assert_eq!(c.apply(CFG_MODE, 2, &D), RtCfgResult::Rejected);
         assert_eq!(c.apply(CFG_GYRO, 3, &D), RtCfgResult::Rejected);
-        assert_eq!(c.apply(CFG_SNIFF, 2, &D), RtCfgResult::Rejected);
+        assert_eq!(c.apply(CFG_SNIFF, 3, &D), RtCfgResult::Rejected);
+        assert_eq!(c.apply(CFG_SNIFF, 256, &D), RtCfgResult::Rejected);
         assert_eq!(c.apply(0x42, 1, &D), RtCfgResult::Rejected);
         assert_eq!(c, before);
     }
@@ -221,6 +232,7 @@ mod tests {
         c.apply(CFG_MODE, 0, &D);
         c.apply(CFG_GYRO, 0, &D);
         c.apply(CFG_SNIFF, 0, &D);
+        assert_eq!(c.allow_sniff, 0);
         assert_eq!(c.apply(CFG_RESET, 0xBEEF, &D), RtCfgResult::Reset);
         assert_eq!(c, RtCfg::DEFAULT);
     }
@@ -232,7 +244,7 @@ mod tests {
         assert_eq!(c.get(CFG_GAP), Some(33));
         assert_eq!(c.get(CFG_MODE), Some(1));
         assert_eq!(c.get(CFG_GYRO), Some(2));
-        assert_eq!(c.get(CFG_SNIFF), Some(0));
+        assert_eq!(c.get(CFG_SNIFF), Some(2));
         assert_eq!(c.get(CFG_RESET), None);
         assert_eq!(c.get(0x09), None);
     }
@@ -248,7 +260,7 @@ mod tests {
         assert_eq!(u32::from(c.min_gap_ms), Tunables::DEFAULT.cfg_min_gap_ms);
         assert_eq!(c.send_mode, 0); // valid: kept
         assert_eq!(u32::from(c.gyro_mode), Tunables::DEFAULT.cfg_gyro_mode);
-        assert_eq!(c.allow_sniff, 0);
+        assert_eq!(c.allow_sniff, 0, "0, 1 and 2 are all valid: kept");
 
         c.min_gap_ms = 0;
         c.send_mode = 7;

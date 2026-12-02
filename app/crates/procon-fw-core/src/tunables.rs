@@ -92,8 +92,9 @@ tunables! {
     cfg_send_mode, "PROCON_CFG_SEND_MODE", 1, 0, 1;
     /// Key 0x03: gyro scaling, 0 none, 1 only above 15 ms, 2 always.
     cfg_gyro_mode, "PROCON_CFG_GYRO_MODE", 2, 0, 2;
-    /// Key 0x04: 1 = keep the sniff mode the Switch asks for, 0 = leave it once the handshake is done.
-    cfg_allow_sniff, "PROCON_CFG_ALLOW_SNIFF", 0, 0, 1;
+    /// Key 0x04: 0 = always active (refuse sniff once streaming runs), 1 = keep the sniff mode the Switch
+    /// asks for, 2 = auto (refuse short sniff, accept the long sniff a busy Switch asks for).
+    cfg_allow_sniff, "PROCON_CFG_ALLOW_SNIFF", 2, 0, 2;
 
     // ---- report content ----
     /// Report byte 1: battery nibble (9 = full, charging) and connection nibble.
@@ -195,6 +196,27 @@ tunables! {
     /// A button press while idle reconnects; with no link after this long it idles again.
     mgr_wake_giveup_ms, "PROCON_MGR_WAKE_GIVEUP_MS", 30000, 1000, 3600000;
 
+    // ---- power saving auto, key 0x04 = 2 (not in the C firmware) ----
+    /// Auto accepts a sniff of at least this many 0.625 ms slots while streaming. The Switch asks for 8
+    /// slots (5 ms) when it only has this controller; with Bluetooth audio or more controllers it asks
+    /// for 24 (15 ms), and ends the link when that is refused.
+    sniff_auto_min_slots, "PROCON_SNIFF_AUTO_MIN_SLOTS", 16, 1, 3200;
+    /// A link the Switch ends (reason 0x13) within this long of a refused or cleared sniff counts as a
+    /// drop caused by it.
+    sniff_drop_window_ms, "PROCON_SNIFF_DROP_WINDOW_MS", 10000, 500, 600000;
+    /// Drops of that kind within `sniff_strike_span_ms` after which auto accepts sniff on every following
+    /// link of this power-on session.
+    sniff_strikes, "PROCON_SNIFF_STRIKES", 2, 1, 10;
+    /// The time span the strikes are counted in.
+    sniff_strike_span_ms, "PROCON_SNIFF_STRIKE_SPAN_MS", 60000, 1000, 3600000;
+    /// Sniff that was accepted for good is refused again once the Switch has taken the link back to
+    /// active mode and kept it there this long.
+    sniff_active_hold_ms, "PROCON_SNIFF_ACTIVE_HOLD_MS", 30000, 1000, 3600000;
+    /// While the link is in sniff, reports go out no faster than one per sniff interval (the Switch polls this
+    /// controller once per interval, so more only fill the controller's ACL buffers). The pace is kept this
+    /// long after the link left sniff, because the Switch puts it back within a second. 0 = no pacing.
+    sniff_pace_hold_ms, "PROCON_SNIFF_PACE_HOLD_MS", 1000, 0, 60000;
+
     // ---- host presence (not in the C firmware) ----
     /// The PC is present while an INPUT frame arrived within this long. The firmware pages the stored
     /// Switch only while it is, and releases the link (standby) when it is not. 0 = always present: page at
@@ -269,8 +291,20 @@ mod tests {
                 t.cfg_gyro_mode,
                 t.cfg_allow_sniff
             ),
-            (6, 1, 2, 0)
+            (6, 1, 2, 2),
+            "sniff 2 = auto since 0.5.1 (0.5.0 and the C firmware: 0)"
         );
+        assert_eq!(
+            (
+                t.sniff_auto_min_slots,
+                t.sniff_drop_window_ms,
+                t.sniff_strikes,
+                t.sniff_strike_span_ms,
+                t.sniff_active_hold_ms
+            ),
+            (16, 10_000, 2, 60_000, 30_000)
+        );
+        assert_eq!(t.sniff_pace_hold_ms, 1000);
         assert_eq!(
             (t.imu_report_ms, t.imu_elapsed_max_ms, t.imu_newest_first),
             (15, 100, 1)

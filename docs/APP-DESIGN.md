@@ -624,12 +624,12 @@ pub struct ConfigKeyDef {
 }
 pub const CONFIG_KEYS: &[ConfigKeyDef] = &[
     // 0x01 gap 1..100 ms; 0x02 mode {0 "Fixed cadence", 1 "On arrival"}; 0x03 gyro {0 "Off", 1 "Above 15 ms", 2 "Always"};
-    // 0x04 sniff {0 "Off (lowest latency)", 1 "Allowed (power saving)"}
+    // 0x04 sniff {0 "Off (lowest latency)", 1 "On (power saving)", 2 "Auto"}
 ];
 pub const CFG_RESET: u8 = 0xFF;
 ```
 
-"Bluetooth power saving" in the UI (the schema's label is "Power saving") is key 0x04 (allow sniff). The firmware defaults are not copied into the app:
+"Bluetooth power saving" in the UI (the schema's label is "Power saving") is key 0x04 (sniff: Off 0, On 1, Auto 2, shown as Off / Auto / On; the board's own default is Auto since firmware 0.5.1, a 0.5.0 board reports 0 and refuses 2: the group says so). The firmware defaults are not copied into the app:
 an unset key means "whatever the firmware's `config.h` says", so the other agent's new defaults apply
 without an app change. The UI shows the firmware's current value from STATS (offsets 16..22, and the
 effective gap at 24) when connected. The app's Connection profiles keep this: Lowest latency is "no key set" and

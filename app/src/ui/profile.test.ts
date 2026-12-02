@@ -15,6 +15,8 @@ import {
   profileText,
   reportedValue,
   setKeys,
+  SNIFF_ORDER,
+  sniffChoices,
 } from "./profile";
 
 const def = (name: string, over: Partial<ConfigKeyDef> = {}): ConfigKeyDef => ({ id: 1, name, min: 0, max: 100, label: name, help: "", options: [], applies: "immediately", ...over });
@@ -22,12 +24,12 @@ const SCHEMA: ConfigKeyDef[] = [
   def("gap", { min: 1, max: 100, label: "Report gap" }),
   def("mode", { max: 1, label: "Send mode", options: [[0, "Fixed cadence"], [1, "On arrival"]] }),
   def("gyro", { max: 2, label: "Gyro scaling", options: [[0, "Off"], [1, "Above 15 ms"], [2, "Always"]] }),
-  def("sniff", { max: 1, label: "Power saving", options: [[0, "Off (lowest latency)"], [1, "Allowed (power saving)"]] }),
+  def("sniff", { max: 2, label: "Power saving", options: [[0, "Off (lowest latency)"], [1, "On (power saving)"], [2, "Auto"]] }),
 ];
 type Config = BridgeState["config"];
 
 // --- the firmware's defaults are only for showing a value in force; the profiles are made of which keys are set -----------------------------------
-assert.deepEqual(FIRMWARE_DEFAULTS, { gap: 6, mode: 1, gyro: 2, sniff: 0 }, "PROCON_CFG_MIN_GAP_MS 6, SEND_MODE 1, GYRO_MODE 2, ALLOW_SNIFF 0 (docs/V2-DESIGN.md)");
+assert.deepEqual(FIRMWARE_DEFAULTS, { gap: 6, mode: 1, gyro: 2, sniff: 2 }, "PROCON_CFG_MIN_GAP_MS 6, SEND_MODE 1, GYRO_MODE 2, ALLOW_SNIFF 2 = auto (0 before firmware 0.5.1)");
 assert.deepEqual(PRESETS.lowest.set, {}, "Lowest latency sets nothing: the board's own defaults");
 assert.deepEqual(PRESETS.battery.set, { sniff: 1 }, "Battery saver sets only Bluetooth power saving");
 
@@ -96,6 +98,58 @@ assert.deepEqual(setKeys({ gap: 6, sniff: 0 }).sort(), ["gap", "sniff"]);
 assert.equal(reportedValue(reported, "gap"), 8);
 assert.equal(reportedValue(reported, "gyro"), null, "a key it does not report");
 assert.equal(reportedValue(undefined, "gap"), null);
+
+// --- power saving: Off / Auto / On, and the board's own default is Auto since firmware 0.5.1 --------------------------------------------------------------
+{
+  const board051: Config = [
+    { key: "gap", desired: null, reported: 6, reply: null },
+    { key: "mode", desired: null, reported: 1, reply: null },
+    { key: "gyro", desired: null, reported: 2, reply: null },
+    { key: "sniff", desired: null, reported: 2, reply: null },
+  ];
+  // nothing set is Lowest latency, and "Auto" is what the board does then (its report, or the firmware default before it has reported)
+  assert.deepEqual(profileOf({}, board051, linked), { id: "lowest", assumed: false, rejected: [] }, "a 0.5.1 board that reports sniff 2: nothing set");
+  assert.equal(effectiveValues({}, board051).sniff, 2, "unset: the board's own default, Auto");
+  assert.equal(effectiveValues({}, undefined).sniff, 2, "before the board has reported: the firmware default, Auto");
+  // a 0.5.0 board reports 0 for the same unset key: the profile derivation stays right, Off is what it does
+  assert.deepEqual(profileOf({}, confirmed, linked), { id: "lowest", assumed: false, rejected: [] }, "a 0.5.0 board (sniff 0): still nothing set");
+  assert.equal(effectiveValues({}, confirmed).sniff, 0, "an older board's own default wins over the app's idea of the default");
+  // setting a value is a set key: Auto set explicitly is Custom (no preset), On alone is Battery saver
+  assert.equal(profileOf({ sniff: 2 }, board051, linked).id, "custom", "Auto set explicitly is a key that was set");
+  assert.equal(profileOf({ sniff: 1 }, board051, linked).id, "battery");
+  assert.equal(profileOf({ sniff: 0 }, board051, linked).id, "custom", "Off set explicitly");
+  assert.deepEqual(effectiveValues({ sniff: 2 }, confirmed), { gap: 6, mode: 1, gyro: 2, sniff: 2 }, "a value that was set wins over the report");
+  // the three choices, in the order Off, Auto, On
+  assert.deepEqual(
+    sniffChoices(SCHEMA[3]),
+    [{ value: "0", label: "Off" }, { value: "2", label: "Auto" }, { value: "1", label: "On" }],
+    "the control is Off / Auto / On, not 0 / 1 / 2",
+  );
+  assert.deepEqual(
+    sniffChoices(def("sniff", { max: 1, options: [[0, "Off"], [1, "On"]] })),
+    [{ value: "0", label: "Off" }, { value: "1", label: "On" }],
+    "a schema without Auto shows two choices",
+  );
+  assert.deepEqual(
+    sniffChoices(def("sniff", { max: 3, options: [[0, "Off"], [1, "On"], [2, "Auto"], [3, "Eco"]] })).map((c) => c.value),
+    ["0", "2", "1", "3"],
+    "a value this app does not know comes last, with the schema's label",
+  );
+  assert.deepEqual(SNIFF_ORDER, [0, 2, 1]);
+  // an older board rejects Auto: the state names the key, the folded group and the status line say so
+  const oldBoardRefusesAuto: Config = [
+    { key: "gap", desired: null, reported: 6, reply: null },
+    { key: "mode", desired: null, reported: 1, reply: null },
+    { key: "gyro", desired: null, reported: 2, reply: null },
+    { key: "sniff", desired: 2, reported: 0, reply: "rejected" },
+  ];
+  assert.deepEqual(profileOf({ sniff: 2 }, oldBoardRefusesAuto, linked), { id: "custom", assumed: false, rejected: ["sniff"] }, "the board refused sniff 2");
+  assert.deepEqual(connectionSummary(profileOf({ sniff: 2 }, oldBoardRefusesAuto, linked), name), { text: "board rejected Bluetooth power saving", warn: true });
+  assert.deepEqual(connectionStatus(SCHEMA, { sniff: 2 }, oldBoardRefusesAuto, true), { tone: "warn", text: "The board rejected Bluetooth power saving." });
+  assert.equal(effectiveValues({ sniff: 2 }, oldBoardRefusesAuto).sniff, 2, "what was set is shown; the status line says the board did not take it");
+  assert.equal(optionLabel(SCHEMA[3], 0), "Off");
+  assert.equal(optionLabel(SCHEMA[3], 2), "Auto");
+}
 
 // --- profileEdits: what picking a preset writes: the keys it sets, and a removal (undefined) for each of the others --------------------------------------------
 assert.deepEqual(profileEdits("lowest"), [["esp.gap", undefined], ["esp.mode", undefined], ["esp.gyro", undefined], ["esp.sniff", undefined]], "Lowest latency removes all four");

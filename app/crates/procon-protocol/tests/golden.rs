@@ -8,6 +8,11 @@ use procon_protocol::*;
 use serde::Deserialize;
 
 const GOLDEN: &str = include_str!("golden/protocol.json");
+const KEYS_0_5_1: &str = include_str!("golden/config_keys_0_5_1.json");
+
+/// The highest value of key 0x04 (sniff) in the frozen Python table: 0 and 1. Firmware 0.5.1 added 2 (auto);
+/// `config_keys_0_5_1.json` has the new range (tests/golden/README.md, step 2 and 3).
+const FROZEN_SNIFF_MAX: u16 = 1;
 
 fn unhex(s: &str) -> Vec<u8> {
     assert!(s.len().is_multiple_of(2), "odd hex length");
@@ -223,14 +228,45 @@ fn golden_constants() {
     assert_eq!(g.states["STATE_STREAMING"], STATE_STREAMING);
     assert_eq!(g.status_names, STATUS_NAMES);
     assert_eq!(g.stale_seconds_bits, STALE_SECONDS.to_bits());
-    // The CONFIG key table is the Python `CONFIG_KEYS` (name, id, range), in the same order.
+    // The CONFIG key table is the Python `CONFIG_KEYS` (name, id, range), in the same order, but for the
+    // range of the sniff key, which 0.5.1 widened on purpose.
     assert_eq!(g.config_keys.len(), CONFIG_KEYS.len());
     for (row, k) in g.config_keys.iter().zip(CONFIG_KEYS) {
+        let max = if k.name == "sniff" {
+            FROZEN_SNIFF_MAX
+        } else {
+            k.max
+        };
+        assert_eq!(
+            (row.name.as_str(), row.id, row.min, row.max),
+            (k.name, k.id, k.min, max)
+        );
+    }
+}
+
+/// The hand-checked table of firmware 0.5.1: sniff is 0 always active, 1 allow, 2 auto.
+#[test]
+fn config_keys_of_0_5_1() {
+    #[derive(Deserialize)]
+    struct File {
+        config_keys: Vec<KeyRow>,
+    }
+    let f: File = serde_json::from_str(KEYS_0_5_1).unwrap();
+    assert_eq!(f.config_keys.len(), CONFIG_KEYS.len());
+    for (row, k) in f.config_keys.iter().zip(CONFIG_KEYS) {
         assert_eq!(
             (row.name.as_str(), row.id, row.min, row.max),
             (k.name, k.id, k.min, k.max)
         );
     }
+    let sniff = key_by_name("sniff").unwrap();
+    assert!(sniff.contains(0) && sniff.contains(1) && sniff.contains(2));
+    assert!(!sniff.contains(3));
+    assert_eq!(
+        sniff.options.iter().map(|o| o.0).collect::<Vec<_>>(),
+        [0, 1, 2],
+        "every value has a label"
+    );
 }
 
 #[test]

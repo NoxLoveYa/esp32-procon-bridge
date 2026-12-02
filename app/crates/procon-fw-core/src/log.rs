@@ -254,6 +254,11 @@ mod tests {
         let b: LogLine = boot_line("0.3.0", -1);
         assert_eq!(text(&b), "procon-bridge 0.3.0 boot, reset reason -1");
         let b: LogLine = settings_line(&RtCfg::DEFAULT);
+        assert_eq!(text(&b), "settings: gap=6 mode=1 gyro=2 sniff=2");
+        let b: LogLine = settings_line(&RtCfg {
+            allow_sniff: 0,
+            ..RtCfg::DEFAULT
+        });
         assert_eq!(text(&b), "settings: gap=6 mode=1 gyro=2 sniff=0");
     }
 
@@ -268,7 +273,7 @@ mod tests {
         let b: LogLine = cfg_rejected_line(0x0A);
         assert_eq!(text(&b), "cfg 0x0A rejected"); // upper case hex, two digits
         let b: LogLine = cfg_reset_line(&RtCfg::DEFAULT);
-        assert_eq!(text(&b), "cfg 0xFF reset: gap=6 mode=1 gyro=2 sniff=0");
+        assert_eq!(text(&b), "cfg 0xFF reset: gap=6 mode=1 gyro=2 sniff=2");
     }
 
     #[test]

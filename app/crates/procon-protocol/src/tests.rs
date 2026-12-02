@@ -265,7 +265,7 @@ fn config_frame_layout_for_every_key() {
         ("gap", 1, 100),
         ("mode", 0, 1),
         ("gyro", 0, 2),
-        ("sniff", 0, 1),
+        ("sniff", 0, 2),
     ] {
         let k = key_by_name(name).unwrap();
         assert_eq!((k.min, k.max), (lo, hi));

@@ -11,10 +11,11 @@
 | `c_parity_watch.json` | same | `link_watch.c` |
 | `c_parity_info.json` | same | `info.c` (against `procon_protocol::info_payload`) |
 | `c_parity_pace.json` | same | `pace.c`: the stateless functions, the back-off walks, the alignment walks (times on the edges of every comparison and around the 32-bit wrap) |
+| `sniff_auto_rtcfg.json` | `cargo test -p procon-fw-core --test sniff_auto_fixture` | **not from C**: hand-checked, 0.5.1. Key 0x04 got a third value (2 = auto, the new default); the `c_parity_rtcfg.json` cases that changed are out of the `c_frozen` replay (`common::changed_in_0_5_1`) and these cases hold their answers |
 
 ## Provenance
 
-Each file holds seeded inputs and the **output of the C firmware's own code**, compiled from `firmware/src`
+Each `c_parity_*` file holds seeded inputs and the **output of the C firmware's own code**, compiled from `firmware/src`
 at commit `8950b84` (plus the INFO packing of firmware 0.3.0) and run through C wrappers (`probe.c`). They
 were written by the `freeze-c` example, with inputs drawn by proptest's deterministic runner; a case where
 Rust and C disagreed would have stopped the tool. `docs/V2-DESIGN.md` 3.12.2 describes the harness.

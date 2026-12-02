@@ -87,6 +87,7 @@ impl<P: Platform> Bridge<P> {
         f.standby_woken.set(false);
         f.connect_inflight.set(false);
         f.watch_strikes.set(0); // a strike of the link before does not count against the next one
+        self.sniff_forget("the PC released the link"); // the audio that needed the air time may be gone
         self.set_state(STATE_IDLE);
         self.hide();
         // The controller's own answer (`hci 0x0C19`, scan enable 00) is the proof it is not connectable.

@@ -146,11 +146,11 @@ export const SCHEMA: ConfigKeyDef[] = [
   { id: 1, name: "gap", min: 1, max: 100, label: "Report gap", help: "Minimum time between reports sent to the Switch, in milliseconds.", options: [], applies: "immediately" },
   { id: 2, name: "mode", min: 0, max: 1, label: "Send mode", help: "Fixed cadence, or one report per controller report.", options: [[0, "Fixed cadence"], [1, "On arrival"]], applies: "immediately" },
   { id: 3, name: "gyro", min: 0, max: 2, label: "Gyro scaling", help: "When the gyro is scaled down to fit the Switch.", options: [[0, "Off"], [1, "Above 15 ms"], [2, "Always"]], applies: "immediately" },
-  { id: 4, name: "sniff", min: 0, max: 1, label: "Power saving", help: "Allow Bluetooth sniff mode: saves power, adds latency.", options: [[0, "Off (lowest latency)"], [1, "Allowed (power saving)"]], applies: "next-connection" },
+  { id: 4, name: "sniff", min: 0, max: 2, label: "Power saving", help: "Bluetooth sniff mode. Off: always active. On: accept the Switch's request. Auto: only when the Switch needs the air time.", options: [[0, "Off (lowest latency)"], [1, "On (power saving)"], [2, "Auto"]], applies: "next-connection" },
 ];
 
 /** What the mock ESP32 reports for a key nobody set: the real firmware's defaults (`PROCON_CFG_*`; `FIRMWARE_DEFAULTS` in `ui/profile.ts`). */
-const FIRMWARE_DEFAULT: Record<string, number> = { gap: 6, mode: 1, gyro: 2, sniff: 0 };
+const FIRMWARE_DEFAULT: Record<string, number> = { gap: 6, mode: 1, gyro: 2, sniff: 2 };
 
 export const defaultSettings = (): Settings => ({
   version: 1,

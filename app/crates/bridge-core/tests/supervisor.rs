@@ -1039,6 +1039,43 @@ fn a_rejected_key_shows_as_rejected() {
 }
 
 #[test]
+fn an_older_firmware_rejects_sniff_auto_and_the_board_shows_it_refused() {
+    // Firmware before 0.5.1 takes sniff 0 and 1: 2 (auto) is out of its range. The reply is the plain
+    // `cfg 0x04 rejected`, and the state says so; the other keys the same board applied.
+    let mut rig = Rig::with(
+        settings_with(&[("gap", 8), ("sniff", 2)]),
+        BridgeOptions::default(),
+        None,
+    );
+    let esp = FakeSerial::new(rig.clock.clone())
+        .without_sniff_auto()
+        .attach(&rig.clock);
+    rig.plug_board("COM5", &esp);
+    rig.start();
+    assert!(rig.run_until(5.0, |r| r.has_log("CONFIG:")));
+    assert_eq!(esp.config_frames(), [(1, 8), (4, 2)]);
+    let cfg = rig.state().config;
+    assert_eq!(cfg[0].reply, Some(ConfigReply::Applied));
+    assert_eq!(cfg[3].key, "sniff");
+    assert_eq!(
+        (cfg[3].desired, cfg[3].reply),
+        (Some(2), Some(ConfigReply::Rejected))
+    );
+
+    // The same setting on a 0.5.1 board is applied.
+    let mut rig = Rig::with(
+        settings_with(&[("sniff", 2)]),
+        BridgeOptions::default(),
+        None,
+    );
+    let esp = FakeSerial::new(rig.clock.clone()).attach(&rig.clock);
+    rig.plug_board("COM5", &esp);
+    rig.start();
+    assert!(rig.run_until(5.0, |r| r.has_log("CONFIG:")));
+    assert_eq!(rig.state().config[3].reply, Some(ConfigReply::Applied));
+}
+
+#[test]
 fn no_status_means_no_config_a_no_firmware_problem_and_a_slower_ask() {
     let mut rig = Rig::with(settings_with(&[("gap", 8)]), BridgeOptions::default(), None);
     let esp = FakeSerial::new(rig.clock.clone())

@@ -56,9 +56,11 @@ impl<P: Platform> Bridge<P> {
             self.backoff_reset(); // also ends a back-off that had raised the gap
         }
         if key == CFG_SNIFF || key == CFG_RESET {
-            // The stack's task writes the default link policy and changes the live link (not this
-            // task). If the message cannot be queued (Bluetooth is not up yet, or the start failed: there
-            // is no stack task to post to) the change still applies at the next OPEN.
+            self.sniff_forget("the setting changed"); // what auto learned is not carried over
+            self.sniff_config_changed(); // a link already in a long sniff is judged now
+                                         // The stack's task writes the default link policy and changes the live link (not this
+                                         // task). If the message cannot be queued (Bluetooth is not up yet, or the start failed: there
+                                         // is no stack task to post to) the change still applies at the next OPEN.
             if !self.post_quirk(QuirkOp::ApplyPolicy) {
                 log!(
                     self,

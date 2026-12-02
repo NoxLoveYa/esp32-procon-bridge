@@ -1,0 +1,9 @@
+{
+ "note":"Hand-checked from docs/PROTOCOL.md (not generated). The CONFIG key table of firmware 0.5.1: the same four keys as protocol.json, but key 0x04 (sniff) takes 0 always active, 1 allow, 2 auto (protocol.json, the Python bridge of 8950b84, has 0..1). A key added later is one more row.",
+ "config_keys":[
+  {"name":"gap","id":1,"min":1,"max":100},
+  {"name":"mode","id":2,"min":0,"max":1},
+  {"name":"gyro","id":3,"min":0,"max":2},
+  {"name":"sniff","id":4,"min":0,"max":2}
+ ]
+}

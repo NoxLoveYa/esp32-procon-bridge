@@ -1901,7 +1901,7 @@ sentence in THIRD_PARTY.md about it would make the situation explicit.
 
 | Constant | Value | Rust (`core::tunables`) |
 |---|---|---|
-| `PROCON_CFG_MIN_GAP_MS` / `SEND_MODE` / `GYRO_MODE` / `ALLOW_SNIFF` | 6 / 1 / 2 / 0 | `cfg_defaults` |
+| `PROCON_CFG_MIN_GAP_MS` / `SEND_MODE` / `GYRO_MODE` / `ALLOW_SNIFF` | 6 / 1 / 2 / 0 (`ALLOW_SNIFF` is 2 = auto since 0.5.1, see `docs/PROTOCOL.md`) | `cfg_defaults` |
 | `PROCON_IMU_REPORT_MS`, `PROCON_IMU_ELAPSED_MAX_MS`, `PROCON_IMU_NEWEST_FIRST` | 15, 100, 1 | `imu_*` |
 | `PROCON_HANDSHAKE_INTERVAL_MS`, `PROCON_FIRST_REPORT_DELAY_MS`, `PROCON_HANDSHAKE_MAX_MS` | 66, 100, 2000 | `handshake_*` |
 | `PROCON_SEND_BACKOFF_MS`, `PROCON_SNIFF_PAUSE_MS`, `PROCON_KEEPALIVE_MS` | 45, 250, 15 | |

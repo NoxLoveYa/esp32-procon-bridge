@@ -81,7 +81,7 @@ assert.equal(mock.settings.devices.format, null);
 {
   const { config } = state().bridge!;
   const eff = effectiveValues(state().settings!.esp, config);
-  assert.deepEqual(eff, { gap: 12, mode: 1, gyro: 2, sniff: 0 }, "a set key: its value; an unset key: the firmware default the ESP32 reports");
+  assert.deepEqual(eff, { gap: 12, mode: 1, gyro: 2, sniff: 2 }, "a set key: its value; an unset key: the firmware default the ESP32 reports (power saving auto)");
   assert.equal(profileOf(state().settings!.esp, config, true).id, "custom", "gap 12 is neither profile");
   assert.deepEqual(connectionStatus(state().schema, state().settings!.esp, config, true), { tone: "ok", text: "The board applied it." }, "the one key that was set was applied");
 }

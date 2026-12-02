@@ -22,10 +22,22 @@ fn replay(module: &str, text: &str, min_cases: usize) {
             "{module} case {n}: a {} case is in the wrong file",
             case.kind.name()
         );
-        let got = rust_eval(case.kind, &case.input);
+        let mut got = rust_eval(case.kind, &case.input);
+        // What changed on purpose in 0.5.1 (key 0x04 = 2, auto) is out of the replay, as little as
+        // possible: the sniff column, or the whole case when its answer flipped. The new fixture
+        // `sniff_auto_rtcfg.json` holds the new answers (tests/golden/README.md, step 2 and 3).
+        let mut want = case.output.clone();
+        match common::changed_in_0_5_1(case) {
+            common::Changed::No => {}
+            common::Changed::Whole => continue,
+            common::Changed::Column(col) => {
+                got[col] = Obs::I(0);
+                want[col] = Obs::I(0);
+            }
+        }
         assert_eq!(
             got,
-            case.output,
+            want,
             "{module} case {n} ({}): Rust differs from the stored C output\n  input {:?}",
             case.kind.name(),
             case.input

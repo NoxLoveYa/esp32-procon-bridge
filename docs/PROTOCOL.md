@@ -96,7 +96,7 @@ An opaque 4-byte token. The firmware answers with PONG straight from the UART re
 | 0x01 | Minimum gap between 0x30 reports, ms | 1..100 |
 | 0x02 | Send mode: 0 = fixed cadence of the min gap; 1 = send on INPUT arrival, rate-limited by the min gap (a frame that arrives inside the gap is sent when the gap ends), plus a keep-alive `max(min gap, 15 ms)` after the last send when no INPUT arrives (`PROCON_KEEPALIVE_MS`) | 0..1 |
 | 0x03 | Gyro scaling: 0 = none; 1 = scale by elapsed/15 only when elapsed > 15 ms; 2 = always scale by elapsed/15 (elapsed = real time since the last sent 0x30, capped at 100 ms) | 0..2 |
-| 0x04 | Allow Bluetooth sniff mode: 0 = stay in active mode (the firmware still accepts the sniff the Switch 2 requires while the link comes up and refuses it once streaming starts), 1 = keep the sniff the Switch asks for | 0..1 |
+| 0x04 | Bluetooth sniff mode (power saving): 0 = always active (the firmware still accepts the sniff the Switch 2 requires while the link comes up and refuses it once streaming starts), 1 = keep the sniff the Switch asks for, 2 = auto: like 0 while the Switch only has this controller, like 1 when the Switch asks for a long sniff (Bluetooth headphones, another controller); see "Firmware behaviour: sniff, power saving auto". **Default 2** since firmware 0.5.1 (0 in 0.5.0 and older, which reject the value 2: `cfg 0x04 rejected`) | 0..2 |
 | 0xFF | Reset every key to its build-time default | value ignored |
 
 ## ESP32 -> PC
@@ -135,7 +135,7 @@ Sent once per second while STATUS is 3 or 4. Every field is u16 little-endian an
 | 16 | Current min gap, ms (key 0x01) |
 | 18 | Current send mode (key 0x02) |
 | 20 | Current gyro scaling (key 0x03) |
-| 22 | Allow sniff (key 0x04) |
+| 22 | Sniff setting (key 0x04): 0 always active, 1 allow, 2 auto |
 | 24 | Effective gap in ms now in use, after congestion back-off (equals offset 16 when there is no back-off) |
 
 ### 0x24 PONG (len = 8)
@@ -179,6 +179,39 @@ A5 5A 25 20 01 01 00 03 00 00 01 00 02 00 2D 01 7C BB 8A 13 D7 21 0C 65 73 70 33
 ```
 
 Both frames are test vectors in `procon-protocol` (`info::tests`) and were in the C firmware's Unity test (`test_info.c`, removed with the C firmware in 0.4.0; its cases are mapped in `procon-fw-core/UNITY_MAP.md`).
+
+## Firmware behaviour: sniff, power saving auto
+
+Key 0x04 is the setting. The firmware always accepts the Bluetooth sniff mode while the link comes up (a Switch 2 ends a link whose
+sniff request is refused during set-up). Once streaming runs:
+
+- **0 (always active)**: sniff is refused on the live link (the link policy is cleared) and a link that enters sniff anyway is forced
+  active (LOG sniff N slots although refused: clearing the link policy again (try K)). 125 reports a second.
+- **1 (allow)**: the sniff the Switch asks for is kept. A 24-slot (15 ms) sniff gives about 65 reports a second.
+- **2 (auto, the default of 0.5.1)**: as 0 while the Switch only has this controller (it asks for 8 slots, 5 ms, and 125 reports a
+  second hold). When the Switch needs the air time it asks for a longer sniff, 24 slots (15 ms), and ends the link a few seconds after
+  the request is refused (acl disconnected, reason 0x113), again and again while Bluetooth audio plays. So:
+  1. A sniff of **16 slots or more** (10 ms, build tunable PROCON_SNIFF_AUTO_MIN_SLOTS) is accepted for the rest of that link: no policy
+     clear (or the clear is undone), no forced active mode. LOG sniff 24 slots: the Switch needs the air time (Bluetooth audio?),
+     accepted (power saving auto). A shorter one is refused as with 0.
+  2. Safety net: a link the Switch ends with reason 0x113 within 10 s (PROCON_SNIFF_DROP_WINDOW_MS) of a refused sniff counts (LOG
+     The Switch ended the link N ms after sniff was refused (1 of 2), not for a sleep request, a release by the PC, or a link that
+     accepted a long sniff). Two of them within 60 s (PROCON_SNIFF_STRIKES, PROCON_SNIFF_STRIKE_SPAN_MS) and sniff is accepted on
+     every following link, whatever its interval (LOG sniff accepted on the next links: ... (power saving auto)). This is kept in RAM
+     only; it ends with standby (the PC released the link), with a CONFIG of key 0x04 or 0xFF, with a restart, and when the Switch keeps
+     the link active while streaming for 30 s (PROCON_SNIFF_ACTIVE_HOLD_MS; LOG power saving auto: sniff refused again (...)).
+  3. When the Switch leaves sniff on its own the link simply runs active again: LOG link active again: full report rate. Auto never
+     puts a link back into sniff, and each link decides again (it starts refused at the streaming start).
+  A link in sniff carries one report per sniff interval at most (6 ms reports fill all 9 ACL buffers of the controller within 54 ms): while
+  the link is in sniff, and for PROCON_SNIFF_PACE_HOLD_MS (1 s) after it left, the report gap is at least the interval (15 ms for 24 slots,
+  about 65 reports a second; 8 slots is below the 6 ms minimum and changes nothing). Key 0 never paces. STATS byte 14 shows the interval.
+  With sniff allowed (keys 1 and 2, not refused on the link) Bluedroid's own power manager is kept out of the link's mode changes: LOG
+  pm: sniff is left to the Switch, our power manager makes no mode change (key 0x04 = 2). It asked for its own 10..18 slot sniff after
+  every report and woke a 24-slot sniff of the Switch to get it; the Switch's requests are still accepted. A CONFIG that makes auto the key
+  judges a link that already sniffs 16 slots or more at once (it was never judged, the mode change came under another key).
+  A stuck link whose controller holds all its ACL buffers (window 0, all in flight) and returns none is restarted by the watchdog at 2.5 s
+  (LOG watchdog: no report accepted for 2500 ms, the controller returns no packet: restarting the firmware): its HCI disconnect is never
+  answered.
 
 ## Firmware behaviour: host presence and standby
 

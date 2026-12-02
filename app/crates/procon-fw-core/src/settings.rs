@@ -195,10 +195,50 @@ mod tests {
                 s.gyro_mode(),
                 s.allow_sniff()
             ),
-            (6, 1, 2, 0)
+            (6, 1, 2, 2)
         );
         assert_eq!(s.saved_mask(), 0);
         assert!(!s.take_dirty());
+    }
+
+    #[test]
+    fn sniff_takes_0_1_and_2_round_trips_through_nvs_and_rejects_the_rest() {
+        let s = settings();
+        for v in [0u16, 1, 2] {
+            assert_eq!(s.apply(CFG_SNIFF, v), RtCfgResult::Set);
+            assert_eq!(s.allow_sniff(), u32::from(v));
+            assert!(s.take_dirty());
+            // What the manager writes is what the next boot reads back.
+            let mut stored = None;
+            s.persist_ops(|op| {
+                if let PersistOp::Set {
+                    key: "c_sniff",
+                    value,
+                } = op
+                {
+                    stored = Some(value);
+                }
+            });
+            assert_eq!(stored, Some(v));
+            let boot = settings();
+            boot.load(|_, nvs_key| (nvs_key == "c_sniff").then_some(v));
+            assert_eq!(boot.allow_sniff(), u32::from(v), "after a reboot");
+            assert_eq!(boot.saved_mask(), 0b1000);
+        }
+        for bad in [3u16, 4, 256, 257, 0xFFFF] {
+            assert_eq!(s.apply(CFG_SNIFF, bad), RtCfgResult::Rejected, "{bad}");
+            assert_eq!(s.allow_sniff(), 2, "a rejected value changes nothing");
+            assert!(!s.take_dirty());
+        }
+        // A stored value that is out of range is ignored at load: the default (auto) stays.
+        let boot = settings();
+        boot.load(|_, nvs_key| (nvs_key == "c_sniff").then_some(3));
+        assert_eq!(boot.allow_sniff(), 2);
+        assert_eq!(boot.saved_mask(), 0);
+        // A reset goes back to auto, whatever was set.
+        s.apply(CFG_SNIFF, 0);
+        assert_eq!(s.apply(CFG_RESET, 0), RtCfgResult::Reset);
+        assert_eq!(s.allow_sniff(), 2);
     }
 
     #[test]

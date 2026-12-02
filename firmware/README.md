@@ -645,7 +645,7 @@ Settings -> Controllers and Accessories) before pairing again, otherwise it may 
 | STATS | once a second while STATUS is 3 or 4: see "Reading STATS" |
 | LOG | boot (version, reset reason, settings), Bluetooth setup (sleep disable and TX power results), BD address, class of device, link policy, first 40 subcommands per connection (SPI reads with address), connect/disconnect, ACL disconnect reason code, auth results, link power mode (one line per second, only when the number of sniff entries changed), sniff policy changes of the live link, sniff pause length, input active/neutral, gap back-off steps (`send refused (status S reason R), gap now N ms`, `no refusal for N ms, gap back to N ms`), watchdog lines, `cfg ...` answers |
 | UART | 921600 8N1 on GPIO1/GPIO3. Resyncing parser on `A5 5A` with CRC-8, replays the buffer after a bad candidate so a frame hidden behind a false sync is still found, drops stalled partial frames after 50 ms, survives the boot ROM text |
-| Sniff | sniff is always allowed while the link comes up (a Switch 2 drops a link whose sniff request is refused); with CONFIG key 0x04 = 0 (default) the link is made active once streaming starts and sniff is cleared in Bluedroid's per-peer link policy (`bta_sys_clear_policy`, from the BTC task), with a retry and a raw HCI Exit_Sniff_Mode when BTM does not wake the link; see "Sniff mode" |
+| Sniff | sniff is always allowed while the link comes up (a Switch 2 drops a link whose sniff request is refused); with CONFIG key 0x04 = 0 the link is made active once streaming starts and sniff is cleared in Bluedroid's per-peer link policy (`bta_sys_clear_policy`, from the BTC task), with a retry and a raw HCI Exit_Sniff_Mode when BTM does not wake the link; key 0x04 = 2 (**auto, the default since 0.5.1**) does that only while the Switch asks for a short sniff and accepts a long one (16 slots or more); see "Sniff mode" and "Power saving auto" |
 | Stuck-link watchdog | the link is up and fewer than 10 reports were accepted in 1.5 s: repair the HID congested flag and the power-manager state; after 2.5 s drop the ACL link (the normal reconnect follows); after the second such drop without a streaming link in between (or after 4.5 s on one link), restart the firmware. See "Connected but nothing works". It sleeps while a link is closing, so a standby release never counts as a strike |
 
 State numbers in `STATUS`: 0 idle (starting, failed, standby with no INPUT from the PC, or asleep after the Switch asked to disconnect), 1 discoverable, 2 connecting to the stored
@@ -681,7 +681,7 @@ HID API reports when a report left the radio.
 | Tasks | all firmware tasks on core 1. Core 0 holds the Bluetooth controller and the Bluedroid host tasks (BTC 18, BTU 19; `CONFIG_BTDM_CTRL_PINNED_TO_CORE=0`, `CONFIG_BT_BLUEDROID_PINNED_TO_CORE=0`) and the `esp_timer` task, so radio work never delays the UART or the send path |
 | Bluetooth | max BR/EDR TX power (`esp_bredr_tx_power_set(N0, P9)`, +9 dBm), modem sleep off (`esp_bt_sleep_disable()`, `CONFIG_BTDM_CTRL_MODEM_SLEEP=n`, no `CONFIG_PM_ENABLE`) |
 | Packet types | nothing to set: right after each ACL link comes up, Bluedroid (`btm_set_packet_types`) allows every type the controller supports, 3- and 5-slot and 2/3 Mbit EDR included, so a 0x30 report (48 + header = about 50 bytes) is not held to DH1 |
-| Sniff | with CONFIG key 0x04 = 0 (default) the live link is made active once streaming starts and sniff is cleared in Bluedroid's per-peer link policy of that link; see "Sniff mode" |
+| Sniff | with CONFIG key 0x04 = 0 the live link is made active once streaming starts and sniff is cleared in Bluedroid's per-peer link policy of that link; with 2 (auto, the default since 0.5.1) only while the Switch asks for a short sniff; see "Sniff mode" and "Power saving auto" |
 
 ### Congestion back-off
 
@@ -757,7 +757,7 @@ follows the default of the running build.
 | 0x01 | min gap between 0x30 reports, ms | 1..100 | 6 |
 | 0x02 | send mode: 0 fixed cadence of the min gap, 1 on INPUT arrival (rate-limited by the gap, keep-alive) | 0..1 | 1 |
 | 0x03 | gyro scaling: 0 none, 1 elapsed/15 only above 15 ms, 2 always elapsed/15 | 0..2 | 2 |
-| 0x04 | allow sniff: 0 stay active (sniff is accepted while the link comes up, then refused once streaming starts, and again after every reconnection), 1 keep the sniff the Switch asks for; applied at once to the live link (BTC task) | 0..1 | 0 |
+| 0x04 | sniff: 0 stay active (sniff is accepted while the link comes up, then refused once streaming starts, and again after every reconnection), 1 keep the sniff the Switch asks for, 2 auto (as 0 until the Switch needs the air time, then as 1; "Power saving auto"); applied at once to the live link (BTC task) | 0..2 | 2 (0 before 0.5.1) |
 | 0xFF | reset every key to its default (value ignored); also forgets the NVS copies | | |
 
 Cross-task access: every setting is its own atomic 32-bit word, written by the RX task and read
@@ -786,7 +786,7 @@ Find the limit by raising the rate until `refused` becomes non-zero or the enque
 grows, then step back: change key 0x01 (for example 15, 12, 10, 8, 6, 4), watch two or three STATS
 frames each, and keep the lowest gap with `refused` at 0.
 
-### Measured on a Switch 2 (active link, `sniff=0`)
+### Measured on a Switch 2 (active link, `sniff=0`; auto behaves like it while the Switch asks for 8 slots)
 
 | Setting | Reports a second | Refused | Notes |
 |---|---|---|---|
@@ -833,7 +833,13 @@ How sniff is refused, and why the default policy alone is not enough:
   and BTM's power-mode state machine keeps a global "command pending" marker
   (`btm_cb.pm_pend_link_hdl`) that stayed set on the live link from the second connection of a run on
   (the STATS sniff interval then stayed at 24 slots although the policy was cleared; measured in
-  about half of the reconnections). Every power command is then stored behind it for ever. The
+  about half of the reconnections). Every power command is then stored behind it for ever. The marker is global
+  and BTM clears it only when the status event of the command finds the record of the link it went to
+  (`btm_pm_proc_cmd_status` returns early when that link is gone), so a command in flight when its link died
+  leaves that link's handle behind: the 0.5.0 logs of a Switch 2 read `pm: acl 0x80 state 0x82 interval 8, power
+  command pending on 0x81` (state 0x82 = sniff, command stored; the ACL handles alternate 0x80 / 0x81 and 0x81
+  was the link before). `shim_force_active` drops the marker when it is the live link's or names a link that no
+  longer exists (0.5.1; before, only the first case). The
   firmware checks every 200 ms (manager task): while sniff is refused and STATS shows a sniff
   interval, it clears the policy again, drops the stale marker and sends HCI Exit_Sniff_Mode itself
   (`shim_force_active`); the controller's mode-change event then updates BTM. In every test one
@@ -855,6 +861,50 @@ How sniff is refused, and why the default policy alone is not enough:
   `PROCON_SNIFF_PAUSE_MS` (250 ms); the LOG line `sniff pause over: reports held N ms` reports how
   long it really was. Later entries do not hold anything.
 
+## Power saving auto (key 0x04 = 2, since 0.5.1)
+
+Seen with firmware 0.5.0 (key 0x04 = 0) on a Switch 2 while Bluetooth audio (headphones) was connected to the console: the
+Switch asked for a 24-slot (15 ms) sniff instead of its usual 8 slots (5 ms), the firmware refused it, and the Switch ended the
+link (`acl disconnected, reason 0x113`) 2 to 33 s later (11 of 12 within 9 s), every time, and again after every reconnection, for as long as the
+audio played (12 of 12 links with a 24-slot sniff; 8-slot links held for minutes and hours before the audio, and 7 of 7 ended within 3 to
+5 s while it played, between the 24-slot ones). Key 0x04 = 1 held the link, at the price of the sniff rate (about 65 reports a second).
+
+Auto accepts what the Switch needs and keeps the full rate the rest of the time (`app/crates/procon-fw-core/src/bridge/sniff.rs`):
+
+1. While streaming, a sniff of `PROCON_SNIFF_AUTO_MIN_SLOTS` (16, 10 ms) slots or more is accepted for the rest of that link: the
+   policy is not cleared (or is allowed again), the manager's enforcer does not run and no Exit_Sniff_Mode is sent. LOG `sniff 24
+   slots: the Switch needs the air time (Bluetooth audio?), accepted (power saving auto)`. A shorter sniff is refused as with key
+   0x04 = 0.
+2. Safety net for links that ask for a short sniff while the audio plays: a link the Switch ends with 0x113 within
+   `PROCON_SNIFF_DROP_WINDOW_MS` (10 s) of a refused sniff counts (LOG `the Switch ended the link N ms after sniff was refused (1
+   of 2)`); `PROCON_SNIFF_STRIKES` (2) of them within `PROCON_SNIFF_STRIKE_SPAN_MS` (60 s) and sniff is accepted on every following
+   link, long or short (LOG `sniff accepted on the next links: ...`). RAM only: standby, a CONFIG of key 0x04 or 0xFF, a restart,
+   or a learned link that ran active while streaming for `PROCON_SNIFF_ACTIVE_HOLD_MS` (30 s) forget it (LOG `power saving auto:
+   sniff refused again (...)`).
+3. When the Switch leaves sniff (the audio stopped) the link runs active again, nothing forces it back: LOG `link active again: full
+   report rate`.
+
+4. A link in sniff carries one report per sniff interval at most: while it sniffs, and for `PROCON_SNIFF_PACE_HOLD_MS` (1 s) after it left,
+   the report gap is at least the interval (15 ms at 24 slots; 8 slots is below the 6 ms minimum). Key 0 never paces.
+5. With sniff allowed (keys 1 and 2, not refused on the link) Bluedroid's own power manager is kept out of the link's mode changes
+   (`shim_pm_quiet`, LOG `pm: sniff is left to the Switch, our power manager makes no mode change (key 0x04 = 2)`). Why: BTA's HID device
+   profile calls `bta_sys_busy` and `bta_sys_idle` for every report (`bta_hd_send_report_act`), and the HD row of `bta_dm_pm_spec`
+   (`bta_dm_cfg.c`, const) answers busy with a 10..18 slot sniff request with no delay. `BTM_SetPowerMode` wakes a link whose interval is
+   above 18 (the Switch's 24) to do it (`btm_pm_snd_md_req`, "needs to wake, then sleep") and sniffs again, while the Switch negotiates its
+   own: mode changes crossing on the air with ACL data queued. All five stuck links of 2026-12-02 (BTM state SNIFF or PENDING|STORED
+   0x85, `l2cap: controller window 0 of 9 buffers, 9 in flight of quota 9`) came 1 to 2 s after a 24-slot sniff and two more sniff entries
+   (`link mode: 3 sniff entries (+2), now active`); the 18-slot sniffs in the same logs are BTA's own request (the Switch asks 24 or 8).
+   `bta_dm_pm_set_mode` (`bta_dm_pm.c:631`) ignores its request when BTA's own per-peer policy has no sniff bit, so the shim clears sniff and
+   park there and writes the policy with sniff to the controller (`BTM_SetLinkPolicy`): the Switch's sniff requests are accepted, ours are never
+   made. The pm tables are `const` (flash), the per-peer record is the only handle.
+6. A CONFIG that makes auto the key judges a link that already sniffs 16 slots or more at once.
+7. A stuck link whose controller holds all its ACL buffers (`l2cap: controller window 0 ..., N in flight of quota N`) is restarted at 2.5 s
+   (LOG `watchdog: no report accepted for 2500 ms, the controller returns no packet: restarting the firmware`): the HCI disconnect of
+   the old stage was never answered, five times of five.
+
+Expect on a link in sniff 24 slots about 65 reports a second and few or no `send refused (status 1 reason 8)` bursts (the pace keeps the
+controller's buffers empty). The `link mode: N sniff entries` line should no longer show +2 or more within a second right after
+streaming starts.
 ## If the link congests
 
 Symptoms: `refused` in STATS keeps going up, `send refused (status .. reason ..), gap now N ms` in
@@ -864,7 +914,7 @@ lines. Try, in order, each for a minute of play:
 1. Raise the gap: key 0x01 = 8, 10, then 12 or 15 (a real Pro Controller sends every 15 ms).
 2. Switch to the fixed cadence: key 0x02 = 0 (steadier spacing than on-arrival).
 3. If the link is in sniff (STATS sniff interval not 0) although key 0x04 = 0, see "Sniff mode"; with
-   sniff allowed (key 0x04 = 1) use a gap near the sniff interval.
+   sniff allowed (key 0x04 = 1), or auto (2) and a Switch that asked for a long sniff, use a gap near the sniff interval.
 4. Only then change the build: `PROCON_BT_TX_POWER_MAX=5` (`ESP_PWR_LVL_P3`; 7 is +9 dBm), a longer
    `PROCON_SEND_BACKOFF_MS=...` (environment variables of `cargo build`).
 

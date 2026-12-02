@@ -18,9 +18,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use procon_protocol::{
-    encode_frame_vec, encode_info, key_by_id, FrameDecoder, Info, Stats, CFG_RESET, CMD_INFO,
-    CMD_PAIR, CMD_STATUS, IMPL_C, IMPL_RUST, INFO_MAX_FRAME_LEN, T_COMMAND, T_CONFIG, T_INPUT,
-    T_LOG, T_PING, T_PONG, T_RUMBLE, T_STATS, T_STATUS,
+    encode_frame_vec, encode_info, key_by_id, FrameDecoder, Info, Stats, CFG_RESET, CFG_SNIFF,
+    CMD_INFO, CMD_PAIR, CMD_STATUS, IMPL_C, IMPL_RUST, INFO_MAX_FRAME_LEN, T_COMMAND, T_CONFIG,
+    T_INPUT, T_LOG, T_PING, T_PONG, T_RUMBLE, T_STATS, T_STATUS,
 };
 
 use crate::discovery::{PortEntry, PortLister};
@@ -118,6 +118,8 @@ pub struct EspScript {
     pub pairs_needed: Option<u32>,
     /// Answer CONFIG with a `cfg` LOG.
     pub reply_config: bool,
+    /// The highest value of key 0x04 (sniff) the firmware accepts: 2 (auto) since 0.5.1, 1 before.
+    pub sniff_max: u16,
     /// Answer PING with PONG.
     pub answer_pings: bool,
     /// A board with no bridge firmware: never sends a byte.
@@ -134,6 +136,7 @@ impl Default for EspScript {
             status_period: Some(1.0),
             pairs_needed: None,
             reply_config: true,
+            sniff_max: 2,
             answer_pings: true,
             silent: false,
         }
@@ -266,6 +269,12 @@ impl FakeSerial {
 
     pub fn no_config_replies(self) -> Self {
         self.script(|s| s.reply_config = false);
+        self
+    }
+
+    /// A firmware before 0.5.1: key 0x04 takes 0 and 1, and rejects 2 (auto).
+    pub fn without_sniff_auto(self) -> Self {
+        self.script(|s| s.sniff_max = 1);
         self
     }
 
@@ -566,7 +575,9 @@ fn on_write(serial: &FakeSerial, bytes: &[u8]) -> Result<(), LinkLost> {
                 let value = u16::from_le_bytes([payload[1], payload[2]]);
                 let text = if key == CFG_RESET {
                     "cfg 0xFF reset: gap=8 mode=0 gyro=1 sniff=0".to_string()
-                } else if key_by_id(key).is_some_and(|k| k.contains(value)) {
+                } else if key_by_id(key).is_some_and(|k| {
+                    k.contains(value) && (key != CFG_SNIFF || value <= s.script.sniff_max)
+                }) {
                     format!("cfg 0x{key:02X}={value}")
                 } else {
                     format!("cfg 0x{key:02X} rejected")

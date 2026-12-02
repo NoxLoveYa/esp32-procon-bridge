@@ -55,7 +55,7 @@ export function LatencyTiles() {
       <Tile
         label="Bluetooth sniff"
         value={esp ? (esp.sniff_slots === 0 ? "active" : `${num(sniffMs(esp.sniff_slots), 1)} ms`) : "n/a"}
-        sub={esp ? (esp.allow_sniff === 1 ? "power saving allowed" : "power saving off") : undefined}
+        sub={esp ? (esp.allow_sniff === 2 ? "power saving auto" : esp.allow_sniff === 1 ? "power saving on" : "power saving off") : undefined}
         title="The current sniff interval of the Bluetooth link; active mode means no sniff"
       />
       <Tile

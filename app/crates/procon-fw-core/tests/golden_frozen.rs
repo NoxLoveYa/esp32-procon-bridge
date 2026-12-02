@@ -36,6 +36,13 @@ const FROZEN: &[(&str, &str, &str)] = &[
         include_str!("golden/c_parity_rtcfg.json"),
         "fe33acba5ddd72a8af02e6dd560eb0153f6286109d5f8925d3aa15813e491171",
     ),
+    // Not from C: hand-checked, added in 0.5.1 for the cases of c_parity_rtcfg.json that changed on purpose
+    // (tests/sniff_auto_fixture.rs).
+    (
+        "sniff_auto_rtcfg.json",
+        include_str!("golden/sniff_auto_rtcfg.json"),
+        "d0a9dc00738ca14109c9ab3705cc24c22847ab2da69834ff1e3f0c7b15542629",
+    ),
     (
         "c_parity_spi_image.json",
         include_str!("golden/c_parity_spi_image.json"),

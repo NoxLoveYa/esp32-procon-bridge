@@ -160,9 +160,10 @@ impl<P: Platform> Bridge<P> {
             // Debug build: the per-report trace floods the log; off 2.4 s into streaming.
             self.platform.trace(false);
         }
+        self.sniff_auto_poll(t);
         if f.streaming.get()
             && f.connected.get()
-            && self.settings.allow_sniff() == 0
+            && self.sniff_refused()
             && f.sniff_interval.get() != 0
             && reached(t, enforce_at)
         {
@@ -245,6 +246,20 @@ impl<P: Platform> Bridge<P> {
                 }
                 false
             }
+            WatchAction::Disconnect if self.controller_wedged() => {
+                // The controller holds every ACL buffer of the link and has returned none for 2.5 s (the five
+                // stalls of 2026-12-02: window 0 of 9, 9 in flight): the HCI disconnect of this stage was never
+                // answered either (no `acl disconnected` in the 2 s after it, five times of five), so it only
+                // costs 2 s. Only a restart recovers: the controller restarts with the firmware.
+                log!(
+                    self,
+                    "watchdog: no report accepted for {} ms, the controller returns no packet: restarting the firmware",
+                    self.limits.disconnect_ms
+                );
+                self.send_neutral_rumble();
+                self.restart_after_delay();
+                return true;
+            }
             WatchAction::Disconnect => {
                 let strikes = f.watch_strikes.inc();
                 if strikes < WATCH_STRIKES_BEFORE_RESTART {
@@ -273,6 +288,14 @@ impl<P: Platform> Bridge<P> {
             self.restart_after_delay();
         }
         restart
+    }
+
+    /// L2CAP has handed every ACL buffer of the controller to this link and got none back (window 0, all of the
+    /// link's quota in flight). A racy read of the stack's counters, like the watchdog's own diagnostics.
+    fn controller_wedged(&self) -> bool {
+        let peer = self.peer.with(|p| p.link_addr);
+        let l2c = self.platform.l2c_state(peer);
+        l2c.known && l2c.quota != 0 && l2c.window == 0 && l2c.sent_not_acked >= l2c.quota
     }
 
     /// Bluedroid's discoverability call sets or clears the limited-discoverable bit of the CoD to match the

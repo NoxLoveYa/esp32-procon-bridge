@@ -83,7 +83,7 @@ export const SETTINGS: readonly SettingDef[] = [
   s("gap", "connection", "Send interval", "Shortest time between two reports, in ms. Also called report gap.", ["gap", "report gap", "interval", "ms"]),
   s("mode", "connection", "Send timing", "A steady rhythm, or one report per controller report. Also called send mode.", ["send mode", "mode", "cadence", "fixed cadence", "on arrival", "steady rhythm"]),
   s("gyro", "connection", "Gyro speed fix", "Keeps the turn speed right when reports come slower than 15 ms. Also called gyro scaling.", ["gyro scaling", "gyro", "motion", "imu"]),
-  s("sniff", "connection", "Bluetooth power saving", "Off: lowest latency. On: saves power, adds delay. Applies at the next connection. Also called sniff.", ["sniff", "power saving", "bluetooth"]),
+  s("sniff", "connection", "Bluetooth power saving", "Off: lowest latency. Auto: saves power only when the Switch needs the air time. On: always saves power, adds delay.", ["sniff", "power saving", "bluetooth"]),
   s("reset-board", "connection", "Reset the board", "Clears what you set; the board uses its own defaults.", ["reset", "defaults", "esp32", "clear"]),
 
   s("port", "hardware", "ESP32 port", "Automatic uses the board it found last time, or the only one plugged in.", ["com", "serial", "usb", "esp32 port"]),

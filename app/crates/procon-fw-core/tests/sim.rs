@@ -1,4 +1,4 @@
-//! Host simulation of the whole core: the scenarios S01..S15 of docs/V2-DESIGN.md 3.12.3.
+﻿//! Host simulation of the whole core: the scenarios S01..S15 of docs/V2-DESIGN.md 3.12.3.
 //!
 //! Each scenario runs a `Bridge<FakePlatform>` under the `Sim` scheduler (virtual clock, the firmware's
 //! tasks, a Switch that pairs, handshakes, sleeps, refuses). The expectations are the behaviour of
@@ -16,8 +16,8 @@ use procon_fw_core::bridge::{
     STATE_STREAMING,
 };
 use procon_fw_core::hal::{
-    hidd_status, report_type, ConnState, GapEvent, HandshakeRsp, HidEvent, PmState, QuirkOp,
-    Visibility,
+    hidd_status, report_type, ConnState, GapEvent, HandshakeRsp, HidEvent, L2cState, PmState,
+    QuirkOp, Visibility,
 };
 use procon_fw_core::identity::COD_VALUE;
 use procon_fw_core::testkit::*;
@@ -762,16 +762,17 @@ fn s06_config_replies_ranges_reset_and_nvs_from_the_manager_only() {
     s.boot();
     s.run_for_ms(10);
     let t = s.now();
-    let frames: [(u8, u16); 9] = [
+    let frames: [(u8, u16); 10] = [
         (0x01, 8),   // cfg 0x01=8
         (0x01, 0),   // rejected: below 1
         (0x01, 101), // rejected: above 100
         (0x02, 0),   // cfg 0x02=0
         (0x03, 1),   // cfg 0x03=1
         (0x04, 1),   // cfg 0x04=1
-        (0x04, 2),   // rejected
+        (0x04, 3),   // rejected: auto is 2
         (0x77, 5),   // rejected: unknown key
         (0x03, 3),   // rejected
+        (0x04, 2),   // cfg 0x04=2 (auto)
     ];
     for (i, (k, v)) in frames.iter().enumerate() {
         s.config_at(t + (i as i64 + 1) * MS, *k, *v);
@@ -793,7 +794,8 @@ fn s06_config_replies_ranges_reset_and_nvs_from_the_manager_only() {
             "cfg 0x04=1",
             "cfg 0x04 rejected",
             "cfg 0x77 rejected",
-            "cfg 0x03 rejected"
+            "cfg 0x03 rejected",
+            "cfg 0x04=2"
         ]
     );
     // Live at once.
@@ -805,7 +807,7 @@ fn s06_config_replies_ranges_reset_and_nvs_from_the_manager_only() {
             live.gyro_mode,
             live.allow_sniff
         ),
-        (8, 0, 1, 1)
+        (8, 0, 1, 2)
     );
 
     // NVS: only the manager writes it; only the keys set explicitly are stored.
@@ -820,7 +822,7 @@ fn s06_config_replies_ranges_reset_and_nvs_from_the_manager_only() {
     assert_eq!(s.p().store.u16_of("c_gap"), Some(8));
     assert_eq!(s.p().store.u16_of("c_mode"), Some(0));
     assert_eq!(s.p().store.u16_of("c_gyro"), Some(1));
-    assert_eq!(s.p().store.u16_of("c_sniff"), Some(1));
+    assert_eq!(s.p().store.u16_of("c_sniff"), Some(2));
 
     // 0xFF: the defaults back, the stored keys erased.
     s.config_at(s.now() + MS, 0xFF, 0);
@@ -4253,4 +4255,933 @@ fn s16_debug_command_0x77_in_standby_does_not_blame_the_watchdog() {
     s.run_for_ms(500);
     first(&s, "standby: ACL disconnect not sent");
     assert_eq!(n(&s, "watchdog: ACL disconnect not sent"), 0);
+}
+
+// ---- S17: sniff, key 0x04 = 2 (auto, the default of 0.5.1) ----
+//
+// The Switch asks for a sniff interval of 8 slots when this is its only controller, and ends the link when
+// that is refused while Bluetooth audio plays: it asks for 24 slots then (measured, logs of 2026-12-01 and 02: every one
+// of 12 links whose first sniff was 24 slots, with key 0x04 = 0, ended after 2 to 33 s, 11 of them within 9 s, reason 0x113). `Sim::auto()` runs the new
+// default; `Sim::new()` (S01..S15) runs key 0x04 = 0, the 0.5.0 behaviour.
+
+const ACCEPTED_24: &str =
+    "sniff 24 slots: the Switch needs the air time (Bluetooth audio?), accepted (power saving auto)";
+const ACTIVE_AGAIN: &str = "link active again: full report rate";
+const LEARNED_2: &str = "sniff accepted on the next links: the Switch ended 2 links within 60 s after sniff was refused (power saving auto)";
+
+fn sniff(slots: u16) -> GapEvent {
+    GapEvent::ModeChange {
+        sniff: true,
+        interval: slots,
+    }
+}
+
+fn active_mode() -> GapEvent {
+    GapEvent::ModeChange {
+        sniff: false,
+        interval: 0,
+    }
+}
+
+/// How often the policy of the live link was cleared (`allow: false`) or allowed again.
+fn clears(s: &Sim) -> usize {
+    n_calls(s, |c| matches!(c, Call::SetPeerSniff { allow: false, .. }))
+}
+
+fn unclears(s: &Sim) -> usize {
+    n_calls(s, |c| matches!(c, Call::SetPeerSniff { allow: true, .. }))
+}
+
+fn enforcements(s: &Sim) -> usize {
+    n_calls(s, |c| {
+        matches!(
+            c,
+            Call::Post {
+                op: QuirkOp::EnforceSniff,
+                ..
+            }
+        )
+    })
+}
+
+fn forced_active(s: &Sim) -> usize {
+    n_calls(s, |c| *c == Call::ForceActive)
+}
+
+/// An auto firmware streaming, with a pad that outlasts the scenario.
+fn auto_streaming() -> Sim {
+    let mut s = Sim::auto();
+    s.pair_and_stream_with(300_000 * MS, Sim::pad_payload);
+    s.run_for_ms(300);
+    s
+}
+
+/// The Switch ends the link (HCI reason 0x13: `acl disconnected, reason 0x113`) and the stack reports the
+/// close.
+fn switch_ends_link(s: &mut Sim) {
+    s.gap(0, GapEvent::AclDisconnected { reason: 0x113 });
+    s.hid(
+        MS,
+        OwnedHid::Close {
+            conn: ConnState::Disconnected,
+        },
+    );
+    s.run_for_ms(50);
+}
+
+/// The firmware pages again, the Switch answers and the handshake runs up to streaming.
+fn relink(s: &mut Sim) {
+    assert!(
+        s.run_until_true(3_000 * MS, |s| s.bridge.is_connected()),
+        "paged again"
+    );
+    let last = s.switch_handshake(300 * MS, 30 * MS);
+    s.run_until(last + 500 * MS);
+    assert_eq!(s.bridge.state(), STATE_STREAMING);
+    s.run_for_ms(300);
+}
+
+/// Two links that the Switch ended after a refused 8-slot sniff, 5 s apart: auto accepts sniff from now on.
+/// Returns with the third link streaming.
+fn learn_to_accept(s: &mut Sim) {
+    for _ in 0..2 {
+        s.gap(0, sniff(8));
+        s.run_for_ms(3_000);
+        switch_ends_link(s);
+        relink(s);
+    }
+    first(s, LEARNED_2);
+}
+
+#[test]
+fn s17_auto_accepts_a_24_slot_sniff_that_comes_after_streaming_started() {
+    let mut s = auto_streaming();
+    // As with key 0: refused from the streaming start, the interval is not known yet.
+    assert_eq!(clears(&s), 1);
+    let n_statuses = statuses(&s).len();
+    let t = s.now();
+    s.gap(0, sniff(24));
+    s.run_for_ms(4_000);
+
+    let t_acc = first(&s, ACCEPTED_24);
+    assert!(t_acc >= t && t_acc < t + 5 * MS);
+    assert_eq!(n(&s, "sniff 24 slots: "), 1, "one decision, one line");
+    // The clear is undone in the stack's task; nothing is enforced, nothing is forced active.
+    let allowed = calls_of(&s, |c| matches!(c, Call::SetPeerSniff { allow: true, .. }));
+    assert_eq!(allowed.len(), 1);
+    assert_eq!(allowed[0].ctx, Ctx::Btc);
+    first(&s, "sniff allowed again on this link (key 0x04 = 2)");
+    assert_eq!(enforcements(&s), 0);
+    assert_eq!(forced_active(&s), 0);
+    assert_eq!(n(&s, "sniff 24 slots although refused"), 0);
+    // The link stays: STATUS 4 for good, no drop, no reconnect.
+    assert_eq!(s.bridge.sniff_interval(), 24);
+    assert_eq!(s.bridge.state(), STATE_STREAMING);
+    assert!(s.bridge.is_connected() && !s.bridge.is_closing());
+    let st = statuses(&s);
+    assert_eq!(st.last().map(|x| x.0), Some(STATE_STREAMING));
+    assert!(
+        st[n_statuses..].iter().all(|x| x.0 == STATE_STREAMING),
+        "STATUS 4 stays: {st:?}"
+    );
+    assert_eq!(connects(&s).len(), 0, "no new page");
+    assert_eq!(n(&s, "acl disconnected"), 0);
+    // Reports keep going (the simulated stack does not model the sniff pacing).
+    assert!(s.p().reports(0x30).iter().any(|r| r.0 > t + 3_000 * MS));
+}
+
+#[test]
+fn s17_auto_never_clears_when_the_24_slot_sniff_comes_before_streaming() {
+    let mut s = Sim::auto();
+    s.boot();
+    s.run_for_ms(10);
+    s.gap(
+        0,
+        GapEvent::AuthComplete {
+            status: 0,
+            addr: SWITCH_ADDR,
+        },
+    );
+    s.switch_opens(1_000, SWITCH_ADDR);
+    let t0 = s.now();
+    s.pad(t0 + 2_000, t0 + 60_000 * MS, 4_000, 200);
+    s.gap(200 * MS, sniff(24)); // during the handshake, as the log shows it
+    let last = s.switch_handshake(300 * MS, 30 * MS);
+    s.run_until(last + 500 * MS);
+    s.run_for_ms(3_000);
+
+    assert_eq!(s.bridge.state(), STATE_STREAMING);
+    assert!(first(&s, ACCEPTED_24) < first(&s, STREAM_LINE));
+    assert_eq!(
+        n_calls(&s, |c| matches!(c, Call::SetPeerSniff { .. })),
+        0,
+        "the policy is never touched on this link"
+    );
+    assert_eq!(n(&s, "sniff cleared"), 0);
+    assert_eq!(enforcements(&s), 0);
+    assert_eq!(forced_active(&s), 0);
+    assert!(s.bridge.is_connected());
+}
+
+#[test]
+fn s17_auto_still_clears_an_8_slot_sniff_like_key_0() {
+    let mut s = auto_streaming();
+    s.gap(0, sniff(8));
+    s.run_for_ms(6_500);
+    // The enforcer of key 0: every 400 ms, ten numbered lines, the link forced active.
+    assert!(enforcements(&s) >= 15, "{}", enforcements(&s));
+    assert!(forced_active(&s) >= 15);
+    assert_eq!(n(&s, "sniff 8 slots although refused"), 10);
+    assert!(
+        n(&s, "sniff cleared in the link policy") >= 15,
+        "cleared again on every try"
+    );
+    // Nothing was accepted, so nothing is announced.
+    assert_eq!(n(&s, "sniff 8 slots"), 10);
+    assert_eq!(unclears(&s), 0);
+    assert_eq!(n(&s, "link active again"), 0);
+    // The link wakes: no more enforcement.
+    s.gap(0, active_mode());
+    s.run_for_ms(100);
+    let before = enforcements(&s);
+    s.run_for_ms(2_000);
+    assert_eq!(enforcements(&s), before);
+    assert_eq!(n(&s, "link active again"), 0, "nothing was accepted");
+}
+
+#[test]
+fn s17_the_threshold_is_in_slots_15_is_refused_16_is_accepted() {
+    for (slots, accepted) in [(15u16, false), (16, true), (17, true)] {
+        let mut s = auto_streaming();
+        s.gap(0, sniff(slots));
+        s.run_for_ms(1_000);
+        assert_eq!(
+            n(&s, &format!("sniff {slots} slots: the Switch needs")),
+            usize::from(accepted),
+            "{slots} slots"
+        );
+        assert_eq!(enforcements(&s) == 0, accepted, "{slots} slots");
+    }
+}
+
+#[test]
+fn s17_key_0_keeps_todays_behaviour_for_a_24_slot_sniff() {
+    // The default is auto; the user turns it off: always active, as 0.5.0.
+    let mut s = auto_streaming();
+    s.config_at(s.now() + MS, 0x04, 0);
+    s.run_for_ms(50);
+    s.gap(0, sniff(24));
+    s.run_for_ms(1_500);
+    assert!(enforcements(&s) >= 3);
+    assert!(forced_active(&s) >= 3);
+    first(
+        &s,
+        "sniff 24 slots although refused: clearing the link policy again (try 1)",
+    );
+    assert_eq!(n(&s, "sniff 24 slots: the Switch needs"), 0);
+    assert_eq!(unclears(&s), 0);
+}
+
+#[test]
+fn s17_key_1_allows_every_sniff_and_makes_no_decision() {
+    let mut s = auto_streaming();
+    s.config_at(s.now() + MS, 0x04, 1);
+    s.run_for_ms(50);
+    first(&s, "sniff allowed again on this link (key 0x04 = 1)");
+    s.gap(0, sniff(24));
+    s.gap(100 * MS, active_mode());
+    s.gap(200 * MS, sniff(8));
+    s.run_for_ms(3_000);
+    assert_eq!(enforcements(&s), 0);
+    assert_eq!(forced_active(&s), 0);
+    assert_eq!(n(&s, "sniff 24 slots: the Switch needs"), 0);
+    assert_eq!(n(&s, "link active again"), 0);
+    assert_eq!(s.bridge.sniff_interval(), 8);
+}
+
+#[test]
+fn s17_the_switch_leaving_sniff_runs_active_again_and_is_never_pushed_back() {
+    let mut s = auto_streaming();
+    s.gap(0, sniff(24));
+    s.gap(300 * MS, sniff(24)); // BTA repeats a mode change: one line
+    s.run_for_ms(2_000);
+    assert_eq!(n(&s, ACCEPTED_24), 1);
+    // The audio stops: the Switch takes the link back to active mode.
+    s.gap(0, active_mode());
+    s.gap(50 * MS, active_mode());
+    s.run_for_ms(2_000);
+    assert_eq!(times(&s, ACTIVE_AGAIN).len(), 1, "once per change");
+    assert_eq!(s.bridge.sniff_interval(), 0);
+    let t = s.now();
+    s.run_for_ms(1_000);
+    // The full report rate is back (no sniff pacing in the simulated stack: the report gap is the 6 ms of the
+    // settings, 250 inputs a second give 125 reports).
+    let reports = s.p().reports(0x30).iter().filter(|r| r.0 >= t).count();
+    assert!((120..=130).contains(&reports), "{reports} reports in 1 s");
+    // Not forced, not enforced, policy open for the rest of the link.
+    assert_eq!(enforcements(&s), 0);
+    assert_eq!(forced_active(&s), 0);
+    assert_eq!(s.bridge.effective_gap_ms(), 6);
+    let stats = s.p().host.stats();
+    assert_eq!(stats.last().map(|x| x.1.sniff_slots), Some(0));
+    // The audio comes back: accepted again, announced again, and active again once more.
+    s.gap(0, sniff(24));
+    s.run_for_ms(500);
+    s.gap(0, active_mode());
+    s.run_for_ms(500);
+    assert_eq!(times(&s, ACCEPTED_24).len(), 2);
+    assert_eq!(times(&s, ACTIVE_AGAIN).len(), 2);
+    assert_eq!(enforcements(&s), 0);
+}
+
+#[test]
+fn s17_the_stats_carry_the_new_default() {
+    let mut s = auto_streaming();
+    s.run_for_ms(1_500);
+    let stats = s.p().host.stats();
+    assert_eq!(stats.last().map(|x| x.1.allow_sniff), Some(2));
+}
+
+#[test]
+fn s17_two_drops_after_a_refused_sniff_teach_auto_to_accept_sniff() {
+    let mut s = auto_streaming();
+    // Link 1: a short sniff is refused, the Switch ends the link 3 s later (audio on, 8 slots asked).
+    s.gap(0, sniff(8));
+    s.run_for_ms(3_000);
+    switch_ends_link(&mut s);
+    let strike1 = logs(&s)
+        .into_iter()
+        .find(|(_, l)| l.starts_with("the Switch ended the link "))
+        .unwrap()
+        .1;
+    assert!(
+        strike1.ends_with(" ms after sniff was refused (1 of 2)"),
+        "{strike1}"
+    );
+    assert_eq!(
+        n(&s, "sniff accepted on the next links"),
+        0,
+        "one is not enough"
+    );
+    let c = clears(&s);
+    relink(&mut s);
+    assert_eq!(
+        clears(&s),
+        c + 1,
+        "the next link still refuses at the streaming start"
+    );
+
+    // Link 2: the same.
+    s.gap(0, sniff(8));
+    s.run_for_ms(3_000);
+    switch_ends_link(&mut s);
+    assert_eq!(n(&s, "the Switch ended the link "), 2);
+    first(&s, LEARNED_2);
+    let c = clears(&s);
+    relink(&mut s);
+
+    // Link 3: sniff is not cleared at the streaming start, a short sniff is accepted, nothing is forced.
+    assert_eq!(clears(&s), c, "not cleared at the streaming start");
+    let (enf, forced) = (enforcements(&s), forced_active(&s));
+    s.gap(0, sniff(8));
+    s.run_for_ms(4_000);
+    first(
+        &s,
+        "sniff 8 slots accepted: the Switch ended links after a refused sniff (power saving auto)",
+    );
+    assert_eq!(enforcements(&s), enf);
+    assert_eq!(forced_active(&s), forced);
+    assert_eq!(s.bridge.state(), STATE_STREAMING);
+    assert!(s.bridge.is_connected());
+    assert_eq!(
+        n(&s, "acl disconnected"),
+        2,
+        "no third drop: the link holds"
+    );
+}
+
+#[test]
+fn s17_a_drop_that_the_refusal_did_not_cause_is_not_counted() {
+    // Another reason than the Switch ending the link.
+    let mut s = auto_streaming();
+    s.gap(0, sniff(8));
+    s.run_for_ms(2_000);
+    s.gap(0, GapEvent::AclDisconnected { reason: 0x108 }); // connection timeout
+    s.run_for_ms(50);
+    assert_eq!(n(&s, "the Switch ended the link"), 0);
+
+    // Longer than 10 s after the last clear.
+    let mut s = auto_streaming();
+    s.run_for_ms(12_000);
+    switch_ends_link(&mut s);
+    assert_eq!(n(&s, "the Switch ended the link"), 0);
+
+    // The Switch's own sleep request ends the link with 0x113 as well: not a refusal.
+    let mut s = auto_streaming();
+    s.switch_sub(MS, 0x99, 0x06, &[0x00]);
+    s.run_for_ms(1);
+    s.gap(0, GapEvent::AclDisconnected { reason: 0x113 });
+    s.run_for_ms(1_500);
+    assert_eq!(n(&s, "the Switch ended the link"), 0);
+
+    // The 24-slot sniff was accepted: nothing is refused on that link, so its end is not blamed on it.
+    let mut s = auto_streaming();
+    s.gap(0, sniff(24));
+    s.run_for_ms(1_000);
+    switch_ends_link(&mut s);
+    assert_eq!(n(&s, "the Switch ended the link"), 0);
+    relink(&mut s);
+    assert_eq!(
+        clears(&s),
+        2,
+        "the next link decides again: refused until it asks for more"
+    );
+}
+
+#[test]
+fn s17_strikes_more_than_60_s_apart_do_not_add_up() {
+    let mut s = auto_streaming();
+    s.gap(0, sniff(8));
+    s.run_for_ms(3_000);
+    switch_ends_link(&mut s);
+    relink(&mut s);
+    s.run_for_ms(58_000); // the second refusal comes more than 60 s after the first strike
+    s.gap(0, sniff(8));
+    s.run_for_ms(3_000);
+    switch_ends_link(&mut s);
+    let strikes: Vec<String> = s
+        .logs()
+        .into_iter()
+        .filter(|l| l.starts_with("the Switch ended the link "))
+        .collect();
+    assert_eq!(strikes.len(), 2);
+    assert!(
+        strikes.iter().all(|l| l.ends_with("(1 of 2)")),
+        "{strikes:?}"
+    );
+    assert_eq!(n(&s, "sniff accepted on the next links"), 0);
+}
+
+#[test]
+fn s17_a_learned_link_the_switch_holds_active_for_30_s_enforces_active_mode_again() {
+    let mut s = auto_streaming();
+    learn_to_accept(&mut s);
+    // The third link: sniff 8 accepted, then the Switch leaves sniff on its own.
+    s.gap(0, sniff(8));
+    s.run_for_ms(1_000);
+    s.gap(0, active_mode());
+    s.run_for_ms(1_000);
+    first(&s, ACTIVE_AGAIN);
+    s.run_for_ms(27_000);
+    assert_eq!(
+        n(&s, "power saving auto: sniff refused again"),
+        0,
+        "28 s: not yet"
+    );
+    let c = clears(&s);
+    s.run_for_ms(3_000);
+    first(
+        &s,
+        "power saving auto: sniff refused again (the Switch kept the link active)",
+    );
+    assert_eq!(n(&s, "power saving auto: sniff refused again"), 1);
+    // The live link is cleared again, in the stack's task, and a short sniff is refused again.
+    assert_eq!(clears(&s), c + 1);
+    s.gap(0, sniff(8));
+    s.run_for_ms(1_000);
+    assert!(enforcements(&s) >= 1);
+    assert!(forced_active(&s) >= 1);
+    // A learned firmware that sees the link in sniff again waits for the Switch to leave it, not for the clock.
+    let mut s = auto_streaming();
+    learn_to_accept(&mut s);
+    s.gap(0, sniff(8));
+    s.run_for_ms(40_000);
+    assert_eq!(
+        n(&s, "power saving auto: sniff refused again"),
+        0,
+        "in sniff the whole time"
+    );
+}
+
+#[test]
+fn s17_a_learned_link_that_never_sniffs_gets_enforcement_back_after_30_s() {
+    let mut s = auto_streaming();
+    learn_to_accept(&mut s);
+    s.run_for_ms(31_000);
+    assert_eq!(n(&s, "power saving auto: sniff refused again"), 1);
+}
+
+#[test]
+fn s17_a_config_of_key_4_or_0xff_forgets_what_auto_learned() {
+    for (key, value) in [(0x04u8, 2u16), (0xFF, 0)] {
+        let mut s = auto_streaming();
+        learn_to_accept(&mut s);
+        let c = clears(&s);
+        s.config_at(s.now() + MS, key, value);
+        s.run_for_ms(100);
+        first(
+            &s,
+            "power saving auto: sniff refused again (the setting changed)",
+        );
+        assert_eq!(
+            clears(&s),
+            c + 1,
+            "key 0x{key:02X}: the live link is cleared again"
+        );
+        switch_ends_link(&mut s);
+        relink(&mut s);
+        assert_eq!(
+            clears(&s),
+            c + 2,
+            "and so is the next one at streaming start"
+        );
+    }
+}
+
+#[test]
+fn s17_standby_forgets_what_auto_learned() {
+    // A release build (host presence on) with auto, the default: learned over two drops, then the PC leaves.
+    let mut s = standby_host();
+    s.boot();
+    s.run_for_ms(10_000);
+    let t0 = s.now();
+    s.pad(t0 + MS, t0 + 200_000 * MS, 4 * MS, 200);
+    assert!(s.run_until_true(2_000 * MS, |s| s.bridge.is_connected()));
+    let last = s.switch_handshake(300 * MS, 30 * MS);
+    s.run_until(last + 500 * MS);
+    assert_eq!(s.bridge.state(), STATE_STREAMING);
+    s.run_for_ms(300);
+    learn_to_accept(&mut s);
+    s.gap(0, sniff(8)); // accepted, and the link stays in sniff: nothing but standby ends the learning
+    s.run_for_ms(500);
+    // The PC's pad ends: the link is released after 2 s and the learned state goes with it.
+    s.run_until(t0 + 200_000 * MS + 3_000 * MS);
+    first(&s, RELEASED);
+    first(
+        &s,
+        "power saving auto: sniff refused again (the PC released the link)",
+    );
+    assert!(s.bridge.is_standby());
+    let c = clears(&s); // (the link that was being released still saw the enforcer once)
+                        // The PC is back: the next link refuses sniff from the streaming start again.
+    pad_again(&mut s, 60_000 * MS);
+    assert!(s.run_until_true(3_000 * MS, |s| s.bridge.is_connected()));
+    let last = s.switch_handshake(300 * MS, 30 * MS);
+    s.run_until(last + 500 * MS);
+    assert_eq!(s.bridge.state(), STATE_STREAMING);
+    assert_eq!(clears(&s), c + 1);
+}
+
+#[test]
+fn s17_a_new_firmware_starts_without_having_learned_anything() {
+    // A reset is a new power-on session: the learned state is RAM only, never in NVS.
+    let mut s = auto_streaming();
+    learn_to_accept(&mut s);
+    assert_eq!(s.p().store.u16_of("c_sniff"), None, "nothing is stored");
+    let s2 = auto_streaming();
+    assert_eq!(clears(&s2), 1);
+    assert_eq!(n(&s2, "sniff accepted on the next links"), 0);
+}
+
+#[test]
+fn s17_each_link_decides_again() {
+    // Link 1 asked for 24 slots and was accepted; the next link starts refusing again at the streaming
+    // start, and an 8-slot sniff on it is enforced.
+    let mut s = auto_streaming();
+    s.gap(0, sniff(24));
+    s.run_for_ms(500);
+    s.gap(0, active_mode());
+    s.run_for_ms(500);
+    switch_ends_link(&mut s);
+    relink(&mut s);
+    assert_eq!(clears(&s), 2);
+    s.gap(0, sniff(8));
+    s.run_for_ms(1_000);
+    assert!(enforcements(&s) >= 1);
+}
+
+// ---- S18: the first hardware test of auto with Bluetooth headphones (logs of 2026-12-02, 18:31..18:33Z) ----
+//
+// Three things the trace showed: an 18-slot sniff that auto refused (a CONFIG made auto the key while the link
+// already sniffed), a link that was accepted before streaming and refused after (a CONFIG of key 0 in between: the
+// app's own toggling), and, twice, a link that went from "link active again" to a stuck controller (window 0 of 9
+// buffers) 1.5 s later, with BTA's power manager asking for its own 10..18 slot sniff after every report.
+
+/// An L2CAP state with every buffer of the controller on this link and none returned (the stuck links).
+fn full_window() -> L2cState {
+    L2cState {
+        known: true,
+        window: 0,
+        buffers: 9,
+        sent_not_acked: 9,
+        quota: 9,
+        partial: 0,
+        link_state: 4,
+    }
+}
+
+fn pm_quiets(s: &Sim) -> usize {
+    n_calls(s, |c| matches!(c, Call::PmQuiet(_)))
+}
+
+/// The accepted-before-streaming link of the log: key 2, a 24-slot sniff in the handshake, streaming.
+fn auto_sniffing_before_streaming() -> Sim {
+    let mut s = Sim::auto();
+    s.boot();
+    s.run_for_ms(10);
+    s.gap(
+        0,
+        GapEvent::AuthComplete {
+            status: 0,
+            addr: SWITCH_ADDR,
+        },
+    );
+    s.switch_opens(1_000, SWITCH_ADDR);
+    let t0 = s.now();
+    s.pad(t0 + 2_000, t0 + 600_000 * MS, 4_000, 200);
+    s.gap(200 * MS, sniff(24));
+    let last = s.switch_handshake(300 * MS, 30 * MS);
+    s.run_until(last + 500 * MS);
+    s.run_for_ms(300);
+    assert_eq!(s.bridge.state(), STATE_STREAMING);
+    s
+}
+
+/// Problem 1 (18:31:52Z..18:32:31Z): key 1, the Switch asks for 18 slots (no decision is made, key 1 allows
+/// everything), then a CONFIG makes auto the key. The link is in a long sniff; auto used to judge only mode changes
+/// that arrive while auto is the key, so it cleared the policy, enforced active mode ("sniff 18 slots although
+/// refused ... (try 2)") and the Switch ended the link 38 s later (0x113).
+#[test]
+fn s18_a_config_to_auto_on_a_link_that_already_sniffs_18_slots_accepts_it() {
+    let mut s = auto_streaming();
+    s.config_at(s.now() + MS, 0x04, 1);
+    s.run_for_ms(50);
+    first(&s, "sniff allowed again on this link (key 0x04 = 1)");
+    s.gap(0, sniff(18));
+    s.run_for_ms(300);
+    assert_eq!(n(&s, "sniff 18 slots: "), 0, "key 1 makes no decision");
+    assert_eq!(s.bridge.sniff_interval(), 18);
+
+    s.config_at(s.now() + MS, 0x04, 2);
+    s.run_for_ms(3_000);
+    // Judged by the CONFIG: accepted, the policy stays allowed, nothing is enforced, nothing forced active.
+    assert_eq!(n(&s, "sniff 18 slots: the Switch needs the air time"), 1);
+    assert_eq!(n(&s, "sniff 18 slots although refused"), 0);
+    assert_eq!(enforcements(&s), 0);
+    assert_eq!(forced_active(&s), 0);
+    assert_eq!(clears(&s), 1, "only the clear of the streaming start");
+    assert!(s.bridge.is_connected() && !s.bridge.is_closing());
+    assert_eq!(connects(&s).len(), 0);
+}
+
+/// The same CONFIG on a link whose sniff is short: refused, as before.
+#[test]
+fn s18_a_config_to_auto_on_a_link_that_sniffs_8_slots_still_refuses_it() {
+    let mut s = auto_streaming();
+    s.config_at(s.now() + MS, 0x04, 1);
+    s.run_for_ms(50);
+    s.gap(0, sniff(8));
+    s.run_for_ms(300);
+    s.config_at(s.now() + MS, 0x04, 2);
+    s.run_for_ms(1_500);
+    assert_eq!(n(&s, "sniff 8 slots: the Switch needs"), 0);
+    assert!(enforcements(&s) >= 1);
+}
+
+/// The mid-link path: auto refuses an 8-slot sniff ("try 1", "try 2" in progress), then the Switch asks for
+/// 18. The enforcer must stop at once, with no further refusal line and no further force-active.
+#[test]
+fn s18_a_long_sniff_during_a_refusal_in_progress_ends_the_enforcement() {
+    let mut s = auto_streaming();
+    s.gap(0, sniff(8));
+    s.run_for_ms(900);
+    assert!(enforcements(&s) >= 2);
+    let (e, f, l) = (enforcements(&s), forced_active(&s), n(&s, "sniff 8 slots"));
+    s.gap(0, sniff(18));
+    s.run_for_ms(3_000);
+    assert_eq!(n(&s, "sniff 18 slots: the Switch needs the air time"), 1);
+    assert_eq!(n(&s, "sniff 18 slots although refused"), 0);
+    // At most the post that was already on its way.
+    assert!(enforcements(&s) <= e + 1, "{} > {e} + 1", enforcements(&s));
+    assert!(forced_active(&s) <= f + 1);
+    assert_eq!(n(&s, "sniff 8 slots"), l);
+    first(&s, "sniff allowed again on this link (key 0x04 = 2)");
+}
+
+/// The Switch alternates 24 and 8 slots on a link that auto accepted (18:33:06Z..18:33:30Z): the 8-slot sniff
+/// is no news and is never refused, which would end the link (0x113).
+#[test]
+fn s18_an_8_slot_sniff_on_an_accepted_link_is_not_refused() {
+    let mut s = auto_streaming();
+    s.gap(0, sniff(24));
+    s.run_for_ms(500);
+    let c = clears(&s);
+    for _ in 0..3 {
+        s.gap(0, active_mode());
+        s.run_for_ms(300);
+        s.gap(0, sniff(8));
+        s.run_for_ms(1_500);
+        s.gap(0, sniff(24));
+        s.run_for_ms(1_500);
+    }
+    assert_eq!(clears(&s), c, "the policy is never cleared again");
+    assert_eq!(enforcements(&s), 0);
+    assert_eq!(forced_active(&s), 0);
+    assert_eq!(n(&s, "sniff 8 slots"), 0);
+    // Each return of the Switch to 24 slots after active mode is told once; the 8 slots are never news.
+    assert_eq!(n(&s, "sniff 24 slots: the Switch needs"), 4);
+    assert!(s.bridge.is_connected() && !s.bridge.is_closing());
+}
+
+/// ... and on a link of a learned firmware, which accepts every sniff.
+#[test]
+fn s18_an_8_slot_sniff_on_a_learned_link_is_not_refused() {
+    let mut s = auto_streaming();
+    learn_to_accept(&mut s);
+    let (c, e, f) = (clears(&s), enforcements(&s), forced_active(&s));
+    s.gap(0, sniff(8));
+    s.gap(500 * MS, active_mode());
+    s.gap(900 * MS, sniff(24));
+    s.run_for_ms(3_000);
+    assert_eq!(clears(&s), c);
+    assert_eq!(enforcements(&s), e);
+    assert_eq!(forced_active(&s), f);
+}
+
+/// Problem 2 (18:32:43Z..18:32:50Z), the sequence of the log: 24 slots accepted before streaming, streaming (the
+/// policy step of the streaming start leaves it alone), then the app's own CONFIG of key 0 (a user toggle: that
+/// is the "although refused (try 1)" line), key 2 again ("sniff allowed again"), an 18-slot sniff. The acceptance
+/// of the link survives all of it.
+#[test]
+fn s18_the_acceptance_before_streaming_survives_the_streaming_start_and_a_key_toggle() {
+    let mut s = auto_sniffing_before_streaming();
+    first(&s, ACCEPTED_24);
+    assert!(first(&s, ACCEPTED_24) < first(&s, STREAM_LINE));
+    s.run_for_ms(2_500);
+    // Streaming started: no clear, no enforcement, the streaming-start step of the policy changed nothing.
+    assert_eq!(clears(&s), 0);
+    assert_eq!(enforcements(&s), 0);
+    assert_eq!(n(&s, "sniff 24 slots although refused"), 0);
+
+    // The user toggles the key in the app: 0 refuses (and it says so), 2 allows again.
+    s.config_at(s.now() + MS, 0x04, 0);
+    s.run_for_ms(1_000);
+    first(
+        &s,
+        "sniff 24 slots although refused: clearing the link policy again (try 1)",
+    );
+    assert!(clears(&s) >= 1, "cleared, and again on every try");
+    s.config_at(s.now() + MS, 0x04, 2);
+    s.run_for_ms(300);
+    first(&s, "sniff allowed again on this link (key 0x04 = 2)");
+    let (c, e, f) = (clears(&s), enforcements(&s), forced_active(&s));
+    s.gap(0, sniff(18)); // BTA's own 18 slots, then the Switch's 24 / 8
+    s.run_for_ms(500);
+    s.gap(0, sniff(8));
+    s.run_for_ms(3_000);
+    assert_eq!(enforcements(&s), e, "nothing is refused any more");
+    assert_eq!(forced_active(&s), f);
+    assert_eq!(clears(&s), c);
+    assert!(s.bridge.is_connected() && !s.bridge.is_closing());
+}
+
+/// Problem 3, the root: with sniff allowed (keys 1 and 2) Bluedroid's own power manager is kept out of the
+/// mode changes of the link as soon as it opens, and again after every time the policy was put back; key 0 never
+/// does it (it holds the link active anyway).
+#[test]
+fn s18_the_power_manager_of_the_stack_is_kept_out_of_an_allowed_link() {
+    let mut s = Sim::auto();
+    s.pair_and_stream_with(300_000 * MS, Sim::pad_payload);
+    s.run_for_ms(300);
+    // At the open of the link (BTC task), before anything else.
+    let q = calls_of(&s, |c| matches!(c, Call::PmQuiet(_)));
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0].ctx, Ctx::Btc);
+    assert!(q[0].t_us < first(&s, STREAM_LINE));
+    first(
+        &s,
+        "pm: sniff is left to the Switch, our power manager makes no mode change (key 0x04 = 2)",
+    );
+    // The streaming start refuses (interval unknown): cleared, no quiet. A long sniff undoes it, and the
+    // quiet follows the allow, which put sniff back into BTA's own record.
+    assert_eq!(clears(&s), 1);
+    s.gap(0, sniff(24));
+    s.run_for_ms(500);
+    let seq: Vec<&'static str> = s
+        .p()
+        .calls()
+        .iter()
+        .filter_map(|r| match r.what {
+            Call::SetPeerSniff { allow: false, .. } => Some("clear"),
+            Call::SetPeerSniff { allow: true, .. } => Some("allow"),
+            Call::PmQuiet(_) => Some("quiet"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(seq, ["quiet", "clear", "allow", "quiet"]);
+    // A short sniff on a refusing link: still cleared, no quiet.
+    let mut s = auto_streaming();
+    s.gap(0, sniff(8));
+    s.run_for_ms(1_500);
+    assert_eq!(pm_quiets(&s), 1, "only the one of the link's open");
+
+    // Key 0: never.
+    let mut s = Sim::new();
+    s.pair_and_stream_with(300_000 * MS, Sim::pad_payload);
+    s.gap(0, sniff(24));
+    s.run_for_ms(3_000);
+    assert_eq!(pm_quiets(&s), 0);
+    assert_eq!(n(&s, "pm: sniff is left to the Switch"), 0);
+
+    // Key 1: allowed from the open of the link.
+    let mut s = Sim::new();
+    s.boot();
+    s.config_at(s.now() + MS, 0x04, 1);
+    s.run_for_ms(10);
+    s.gap(
+        0,
+        GapEvent::AuthComplete {
+            status: 0,
+            addr: SWITCH_ADDR,
+        },
+    );
+    s.switch_opens(1_000, SWITCH_ADDR);
+    s.run_for_ms(100);
+    assert_eq!(pm_quiets(&s), 1);
+    first(
+        &s,
+        "pm: sniff is left to the Switch, our power manager makes no mode change (key 0x04 = 1)",
+    );
+}
+
+/// The report times (Âµs) after `from`.
+fn report_times(s: &Sim, from: i64) -> Vec<i64> {
+    s.p()
+        .reports(0x30)
+        .iter()
+        .filter(|r| r.0 >= from)
+        .map(|r| r.0)
+        .collect()
+}
+
+fn min_gap_us(t: &[i64]) -> i64 {
+    t.windows(2).map(|w| w[1] - w[0]).min().unwrap_or(i64::MAX)
+}
+
+/// Problem 3, the load: a link in a 24-slot sniff (15 ms) carries one report per interval; at 6 ms nine
+/// reports fill all 9 ACL buffers of the controller within 54 ms. The pace stays for a second after the link
+/// left sniff (the Switch put it back within 100 ms in the trace), then the full rate returns.
+#[test]
+fn s18_reports_follow_the_sniff_interval_and_the_pace_is_kept_for_a_second_after_it() {
+    let mut s = auto_streaming();
+    s.gap(0, sniff(24));
+    s.run_for_ms(500);
+    let t = s.now();
+    s.run_for_ms(2_000);
+    let r = report_times(&s, t);
+    assert!(min_gap_us(&r) >= 15 * MS, "gap {} us", min_gap_us(&r));
+    assert!((120..=140).contains(&r.len()), "{} reports in 2 s", r.len());
+    assert_eq!(
+        s.bridge.effective_gap_ms(),
+        6,
+        "the back-off is not involved"
+    );
+
+    // The link leaves sniff: 15 ms for 1 s more, then 6 ms again.
+    s.gap(0, active_mode());
+    let t_act = s.now();
+    s.run_for_ms(1_000);
+    let r = report_times(&s, t_act + 5 * MS);
+    assert!(min_gap_us(&r) >= 15 * MS, "gap {} us", min_gap_us(&r));
+    s.run_for_ms(300);
+    let t = s.now();
+    s.run_for_ms(1_000);
+    let r = report_times(&s, t);
+    assert!((115..=135).contains(&r.len()), "{} reports in 1 s", r.len());
+
+    // 8 slots (5 ms) is below the min gap: nothing changes.
+    s.gap(0, sniff(8));
+    s.run_for_ms(300);
+    let t = s.now();
+    s.run_for_ms(1_000);
+    let r = report_times(&s, t);
+    assert!((115..=135).contains(&r.len()), "{} reports in 1 s", r.len());
+}
+
+/// Key 0 keeps its rate: the link is held active and the pace never applies.
+#[test]
+fn s18_key_0_is_not_paced() {
+    let mut s = Sim::new();
+    s.pair_and_stream_with(300_000 * MS, Sim::pad_payload);
+    s.run_for_ms(300);
+    s.gap(0, sniff(24));
+    s.run_for_ms(300);
+    let t = s.now();
+    s.run_for_ms(1_000);
+    let r = report_times(&s, t);
+    assert!(r.len() >= 115, "{} reports in 1 s", r.len());
+}
+
+/// Problem 3, the watchdog: the repair finds window 0 of 9 buffers with 9 in flight; the controller returns
+/// nothing, the HCI disconnect of the next stage is never answered (five of five in the traces), so the firmware
+/// restarts at 2.5 s, not at 4.5 s.
+#[test]
+fn s18_a_link_whose_controller_returns_no_packet_restarts_at_2_5s_without_the_futile_drop() {
+    let (mut s, spell) = stuck_link();
+    s.p().stack.acl_silent.set(true); // the HCI disconnect is never answered
+    s.p().stack.l2c.set(full_window());
+    s.run_for_ms(6_000);
+    let t_rep = first_starting(&s, "watchdog: link stuck, repair: ");
+    let t_res = first_starting(
+        &s,
+        "watchdog: no report accepted for 2500 ms, the controller returns no packet: restarting the firmware",
+    );
+    assert!((spell + 1_500 * MS..spell + 1_700 * MS).contains(&t_rep));
+    assert!(
+        (spell + 2_500 * MS..spell + 2_700 * MS).contains(&t_res),
+        "restart {} ms",
+        (t_res - spell) / MS
+    );
+    first(&s, "watchdog: l2cap: controller window 0 of 9 buffers, link known: 9 in flight of quota 9, partial 0, state 4");
+    assert_eq!(
+        n_calls(&s, |c| *c == Call::AclDisconnect),
+        0,
+        "no futile drop"
+    );
+    assert_eq!(n(&s, "watchdog: link stuck again"), 0);
+    let calls = s.p().calls();
+    let r = calls.iter().position(|c| c.what == Call::Restart).unwrap();
+    assert_eq!(calls[r - 1].what, Call::Delay(100));
+    assert!(s.halted());
+}
+
+/// Window 0 with buffers of the link not all in flight (or a link L2CAP does not know) is not this: the
+/// normal escalation, drop at 2.5 s, restart at 4.5 s.
+#[test]
+fn s18_a_window_that_is_not_full_of_this_link_keeps_the_normal_escalation() {
+    for l2c in [
+        L2cState {
+            sent_not_acked: 3,
+            ..full_window()
+        },
+        L2cState {
+            window: 2,
+            sent_not_acked: 7,
+            ..full_window()
+        },
+        L2cState {
+            known: false,
+            ..full_window()
+        },
+    ] {
+        let (mut s, spell) = stuck_link();
+        s.p().stack.acl_silent.set(true);
+        s.p().stack.l2c.set(l2c);
+        s.run_for_ms(6_000);
+        let t_dis = first_starting(&s, "watchdog: no report accepted for 2500 ms, dropping");
+        let t_res = first(&s, "watchdog: link stuck again, restarting the firmware");
+        assert!((spell + 2_500 * MS..spell + 2_700 * MS).contains(&t_dis));
+        assert!((spell + 4_500 * MS..spell + 4_700 * MS).contains(&t_res));
+        assert_eq!(n_calls(&s, |c| *c == Call::AclDisconnect), 1);
+    }
 }

@@ -1,0 +1,20 @@
+{
+ "module":"rtcfg",
+ "note":"Hand-checked (not generated). Key 0x04 (sniff) in firmware 0.5.1: 0 always active, 1 allow, 2 auto; default 2; 3 and up rejected. Replaces the frozen C cases of c_parity_rtcfg.json that changed (see tests/golden/README.md). Layouts as in tests/common/mod.rs: rtcfg_apply input [gap, mode, gyro, sniff, key, value], output [result 0 rejected 1 set 2 reset, gap, mode, gyro, sniff, valid, has value, value (65535 when none)]; rtcfg_sanitize input and output [gap, mode, gyro, sniff], defaults 6 1 2 2.",
+ "cases":[
+  ["rtcfg_apply",[6,1,2,0,4,2],[1,6,1,2,2,1,1,2]],
+  ["rtcfg_apply",[6,1,2,2,4,0],[1,6,1,2,0,1,1,0]],
+  ["rtcfg_apply",[6,1,2,2,4,1],[1,6,1,2,1,1,1,1]],
+  ["rtcfg_apply",[6,1,2,2,4,3],[0,6,1,2,2,0,1,2]],
+  ["rtcfg_apply",[6,1,2,1,4,256],[0,6,1,2,1,0,1,1]],
+  ["rtcfg_apply",[6,1,2,0,4,65535],[0,6,1,2,0,0,1,0]],
+  ["rtcfg_apply",[6,1,0,2,3,2],[1,6,1,2,2,1,1,2]],
+  ["rtcfg_apply",[9,0,1,0,255,0],[2,6,1,2,2,0,0,65535]],
+  ["rtcfg_apply",[9,0,1,1,255,7],[2,6,1,2,2,0,0,65535]],
+  ["rtcfg_sanitize",[6,1,2,2],[6,1,2,2]],
+  ["rtcfg_sanitize",[6,1,2,1],[6,1,2,1]],
+  ["rtcfg_sanitize",[6,1,2,0],[6,1,2,0]],
+  ["rtcfg_sanitize",[6,1,2,3],[6,1,2,2]],
+  ["rtcfg_sanitize",[0,2,3,255],[6,1,2,2]]
+ ]
+}

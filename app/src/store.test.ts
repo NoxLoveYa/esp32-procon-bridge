@@ -786,6 +786,17 @@ await assert.rejects(
   await state().commitSettings();
   assert.deepEqual(mock.settings.esp, { gap: 9, sniff: 1 }, "only that key is removed");
   assert.deepEqual(state().settings!.esp, { gap: 9, sniff: 1 });
+
+  // Power saving is Off / Auto / On: Auto is the number 2, and it is a set key (Custom), unlike the board's own default
+  await pick("lowest");
+  state().editSetting("esp.sniff", 2);
+  await state().commitSettings();
+  assert.deepEqual(mock.settings.esp, { sniff: 2 }, "Auto chosen on purpose is stored as 2");
+  assert.equal(now().id, "custom", "Auto set explicitly is a set key, so not 'nothing set'");
+  state().resetEspKey("sniff");
+  await state().commitSettings();
+  assert.deepEqual(mock.settings.esp, {}, "Use board default takes the key out again");
+  assert.equal(now().id, "lowest");
   mock.invoke = realInvoke;
 }
 

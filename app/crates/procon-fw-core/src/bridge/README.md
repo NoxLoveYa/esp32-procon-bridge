@@ -158,6 +158,39 @@ that every id F17..F81 is a row below or in the last section, and that every tes
 Also from the C, not an inventory id: INFO on COMMAND 0x03 (F82): `Bridge::send_info`, test
 `s15_command_03_sends_info_byte_equal_to_section_4_4`.
 
+## Sniff, key 0x04 = 2 "auto" (after 0.5.0, not in the C firmware)
+
+[`sniff.rs`](sniff.rs). Key 0x04 = 0 is F61/F62 (always active), 1 allows sniff, **2 is auto and the default since 0.5.1**. While
+streaming, auto accepts a sniff of `sniff_auto_min_slots` (16) slots or more for the rest of the link (`sniff_mode_changed`, from the
+`ModeChange` event: the clear of the policy is undone, the manager's enforcer is quiet, nothing is forced active) and refuses a shorter
+one like 0. Safety net (`sniff_acl_ended`, from `AclDisconnected`): `sniff_strikes` (2) links the Switch ended with 0x113 within
+`sniff_drop_window_ms` (10 s) of a refused sniff, inside `sniff_strike_span_ms` (60 s), make `sniff_learned`: no clear on any following
+link. It is forgotten (`sniff_forget`) in standby, by a CONFIG of key 0x04 / 0xFF and after a restart (RAM only), and by the manager
+(`sniff_auto_poll`) once the learned link ran active while streaming for `sniff_active_hold_ms` (30 s). The decisions are logged once
+per change. Tests: `s17_*` in `tests/sim.rs` (they run `Sim::auto()`; S01..S15 run key 0x04 = 0, `test_config`), the golden record
+of the new range is `tests/golden/sniff_auto_rtcfg.json`.
+
+Added after the first hardware test with headphones (`s18_*`, logs of 2026-12-02 18:31..18:33Z): `sniff_refused` also reads the link's
+current interval, so a CONFIG that makes auto the key on a link already in an 18 or 24 slot sniff (`sniff_config_changed`, RX task, flags
+and LOG only) accepts it instead of clearing the policy and enforcing; with sniff allowed (keys 1 and 2, not refused) `apply_peer_sniff_policy`
+also calls `StackQuirks::pm_quiet` (BTA's own power manager makes no mode change; once per link and after every allow); reports follow the
+sniff interval (`sniff_pace_ms` in `send_pass`: the interval in ms, kept `sniff_pace_hold_ms` after the link left sniff, key 0 never); the
+manager restarts at the disconnect stage when the controller holds every ACL buffer of the link (`controller_wedged`, the HCI disconnect
+is never answered then).
+
+| Rule | Function | Tests |
+|---|---|---|
+| a long sniff is accepted, a short one refused | `Bridge::sniff_mode_changed`, `sniff_refused` | `s17_auto_accepts_a_24_slot_sniff_that_comes_after_streaming_started`, `s17_auto_never_clears_when_the_24_slot_sniff_comes_before_streaming`, `s17_auto_still_clears_an_8_slot_sniff_like_key_0`, `s17_the_threshold_is_in_slots_15_is_refused_16_is_accepted` |
+| key 0 and key 1 as before | `Bridge::sniff_refused` | `s17_key_0_keeps_todays_behaviour_for_a_24_slot_sniff`, `s17_key_1_allows_every_sniff_and_makes_no_decision` |
+| the Switch leaves sniff: active again, never pushed back | `Bridge::sniff_mode_changed` | `s17_the_switch_leaving_sniff_runs_active_again_and_is_never_pushed_back`, `s17_each_link_decides_again` |
+| two drops after a refused sniff: accept | `Bridge::sniff_acl_ended` | `s17_two_drops_after_a_refused_sniff_teach_auto_to_accept_sniff`, `s17_a_drop_that_the_refusal_did_not_cause_is_not_counted`, `s17_strikes_more_than_60_s_apart_do_not_add_up` |
+| back to enforcing | `Bridge::sniff_forget`, `sniff_auto_poll` | `s17_a_learned_link_the_switch_holds_active_for_30_s_enforces_active_mode_again`, `s17_a_learned_link_that_never_sniffs_gets_enforcement_back_after_30_s`, `s17_a_config_of_key_4_or_0xff_forgets_what_auto_learned`, `s17_standby_forgets_what_auto_learned`, `s17_a_new_firmware_starts_without_having_learned_anything` |
+| a CONFIG to auto judges a link that already sniffs long | `Bridge::sniff_config_changed`, `sniff_refused` | `s18_a_config_to_auto_on_a_link_that_already_sniffs_18_slots_accepts_it`, `s18_a_config_to_auto_on_a_link_that_sniffs_8_slots_still_refuses_it`, `s18_a_long_sniff_during_a_refusal_in_progress_ends_the_enforcement` |
+| the 8 slot sniff of an accepted or learned link is kept | `Bridge::sniff_decide`, `sniff_refused` | `s18_an_8_slot_sniff_on_an_accepted_link_is_not_refused`, `s18_an_8_slot_sniff_on_a_learned_link_is_not_refused`, `s18_the_acceptance_before_streaming_survives_the_streaming_start_and_a_key_toggle` |
+| BTA's power manager kept out of an allowed link | `Bridge::apply_peer_sniff_policy`, `StackQuirks::pm_quiet` | `s18_the_power_manager_of_the_stack_is_kept_out_of_an_allowed_link` |
+| reports follow the sniff interval | `Bridge::sniff_pace_ms`, `sniff_pace_hold`, `send_pass` | `s18_reports_follow_the_sniff_interval_and_the_pace_is_kept_for_a_second_after_it`, `s18_key_0_is_not_paced` |
+| a wedged controller restarts at 2.5 s | `Bridge::watchdog_poll`, `controller_wedged` | `s18_a_link_whose_controller_returns_no_packet_restarts_at_2_5s_without_the_futile_drop`, `s18_a_window_that_is_not_full_of_this_link_keeps_the_normal_escalation` |
+
 ## Platform-only ids
 
 The ids with no decision in the core. The platform does them (WP13, design 3.3, 3.4):

@@ -3,6 +3,7 @@
 | File | Replayed by |
 |---|---|
 | `protocol.json` | `cargo test -p procon-protocol --test golden` |
+| `config_keys_0_5_1.json` | same (`config_keys_of_0_5_1`); **not from Python**: hand-checked, 0.5.1 widened key 0x04 (sniff) to 0..2, which `protocol.json` still says is 0..1 (`FROZEN_SNIFF_MAX` in `golden.rs`) |
 
 ## Provenance
 

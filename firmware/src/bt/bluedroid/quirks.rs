@@ -71,6 +71,10 @@ impl StackQuirks for Esp {
         ffi::set_peer_sniff(allow, &peer);
     }
 
+    fn pm_quiet(&self, peer: [u8; 6]) -> bool {
+        ffi::pm_quiet(&peer)
+    }
+
     fn pm_state(&self, peer: [u8; 6]) -> PmState {
         ffi::pm_state(&peer)
     }

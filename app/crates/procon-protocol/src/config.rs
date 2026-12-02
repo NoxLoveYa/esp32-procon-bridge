@@ -72,10 +72,10 @@ pub const CONFIG_KEYS: &[ConfigKeyDef] = &[
         id: CFG_SNIFF,
         name: "sniff",
         min: 0,
-        max: 1,
+        max: 2,
         label: "Power saving",
-        help: "Accept the Switch's Bluetooth sniff request. Saves power, adds latency.",
-        options: &[(0, "Off (lowest latency)"), (1, "Allowed (power saving)")],
+        help: "Bluetooth sniff mode. Off: always active, lowest latency. On: accept the Switch's sniff request, saves power, adds latency. Auto (board default): saves power only when the Switch needs the air time (Bluetooth headphones, more controllers). Firmware before 0.5.1 has no Auto.",
+        options: &[(0, "Off (lowest latency)"), (1, "On (power saving)"), (2, "Auto")],
         applies: Applies::NextConnection,
     },
 ];

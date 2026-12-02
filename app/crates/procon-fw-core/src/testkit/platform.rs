@@ -71,6 +71,7 @@ pub enum Call {
     Post { op: QuirkOp, queued: bool },
     SetDefaultPolicy(u16),
     SetPeerSniff { allow: bool, peer: BdAddr },
+    PmQuiet(BdAddr),
     ForceActive,
     ClearCongested,
     ResetHidFlagsIfIdle,
@@ -779,6 +780,11 @@ impl StackQuirks for FakePlatform {
 
     fn set_peer_sniff(&self, allow: bool, peer: [u8; 6]) {
         self.call(Call::SetPeerSniff { allow, peer });
+    }
+
+    fn pm_quiet(&self, peer: [u8; 6]) -> bool {
+        self.call(Call::PmQuiet(peer));
+        true
     }
 
     fn pm_state(&self, _peer: [u8; 6]) -> PmState {

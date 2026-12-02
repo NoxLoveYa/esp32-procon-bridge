@@ -178,14 +178,21 @@ impl<P: Platform> Bridge<P> {
 
             GapEvent::ModeChange { sniff, interval } => {
                 // Reported in STATS: the sniff interval in 0.625 ms slots, 0 in every other mode.
+                let was = f.sniff_interval.get();
+                let was_sniff = was != 0;
                 f.sniff_interval
                     .set(if sniff { u32::from(interval) } else { 0 });
+                if !sniff && was_sniff {
+                    self.sniff_pace_hold(was); // the Switch puts the link back into sniff within a second
+                }
                 if sniff {
                     // Counted, and logged once a second when the count changed (status task): sniff
                     // can come and go many times a second, so there is no line per change. "Forced"
                     // only when sniff was entered although the policy was cleared on this link.
                     f.sniff_entries.inc();
-                    if self.settings.allow_sniff() == 0 && self.peer.with(|p| p.sniff_cleared) {
+                    if self.settings.allow_sniff() != crate::rtcfg::SNIFF_ALLOW
+                        && self.peer.with(|p| p.sniff_cleared)
+                    {
                         f.sniff_forced.set(true);
                     }
                     // Reports sent right after the link enters sniff mode get lost or congest. Hold for
@@ -200,6 +207,8 @@ impl<P: Platform> Bridge<P> {
                             .set(start.after(self.cfg.tunables.sniff_pause_ms).get());
                     }
                 }
+                // After the counters: auto may undo the clear of the policy on this link.
+                self.sniff_mode_changed(sniff, was_sniff, u32::from(interval));
             }
 
             GapEvent::AclConnected { ok, addr } => {
@@ -214,6 +223,7 @@ impl<P: Platform> Bridge<P> {
 
             GapEvent::AclDisconnected { reason } => {
                 log!(self, "acl disconnected, reason 0x{:02X}", reason);
+                self.sniff_acl_ended(reason);
             }
         }
     }

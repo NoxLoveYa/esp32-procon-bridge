@@ -37,12 +37,15 @@ pub const OWN_ADDR: [u8; 6] = [0x7C, 0xBB, 0x8A, 0x13, 0xD7, 0x21];
 
 /// The configuration of the firmware 0.4.0 test build of the scenarios S01..S15 (section 4.4 of the
 /// design): every tunable at its default but `host_idle_ms = 0`, so the PC counts as always present and
-/// the firmware pages and stays connected without INPUT, as 0.4.0 did. They test the link logic, not the
-/// host-presence rule; [`standby_config`] (the real defaults) does that.
+/// the firmware pages and stays connected without INPUT, as 0.4.0 did, and `cfg_allow_sniff = 0` (always
+/// active, the 0.4.0 and 0.5.0 default; the default of 0.5.1 is auto). They test the link logic, not the
+/// host-presence rule; [`standby_config`] (the real defaults) does that, and [`auto_config`] the sniff
+/// default.
 pub fn test_config() -> BridgeConfig {
     BridgeConfig {
         tunables: Tunables {
             host_idle_ms: 0,
+            cfg_allow_sniff: 0,
             ..Tunables::DEFAULT
         },
         identity: FirmwareIdentity::rust([0, 4, 0], "esp32-devkit", "8950b84"),
@@ -57,6 +60,17 @@ pub fn test_config() -> BridgeConfig {
 pub fn standby_config() -> BridgeConfig {
     BridgeConfig {
         tunables: Tunables::DEFAULT,
+        ..test_config()
+    }
+}
+
+/// [`test_config`] with the default of firmware 0.5.1 for key 0x04: auto (`cfg_allow_sniff = 2`).
+pub fn auto_config() -> BridgeConfig {
+    BridgeConfig {
+        tunables: Tunables {
+            cfg_allow_sniff: 2,
+            ..test_config().tunables
+        },
         ..test_config()
     }
 }
@@ -125,6 +139,11 @@ pub struct Sim {
 impl Sim {
     pub fn new() -> Self {
         Self::with(test_config(), SimOpts::default())
+    }
+
+    /// The scenarios of the sniff default of 0.5.1: key 0x04 = 2 ([`auto_config`]).
+    pub fn auto() -> Self {
+        Self::with(auto_config(), SimOpts::default())
     }
 
     /// A simulation of a release build: the host-presence rule is on ([`standby_config`]).

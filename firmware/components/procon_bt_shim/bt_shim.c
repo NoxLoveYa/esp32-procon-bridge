@@ -24,6 +24,8 @@
 
 #include "esp_bt_main.h" /* esp_bluedroid_get_status */
 #include "bta/bta_sys.h"
+#include "bta/bta_api.h" /* the types bta_dm_int.h expects to be declared before it */
+#include "bta_dm_int.h" /* bta/dm/include: bta_dm_find_peer_device, tBTA_DM_PEER_DEVICE */
 #include "btc/btc_task.h"
 #include "btc/btc_alarm.h" /* needs btc_msg_t from btc_task.h */
 #include "hci/hci_layer.h"
@@ -73,6 +75,33 @@ void shim_set_peer_sniff(bool allow, const uint8_t peer[6])
     }
 }
 
+/* BTA's HID device profile calls bta_sys_busy + bta_sys_idle for every report sent (bta_hd_act.c, bta_hd_send_report_act).
+ * The HD row of bta_dm_pm_spec (bta_dm_cfg.c, const, in flash) answers busy with BTA_DM_PM_SNIFF5 (10..18 slots,
+ * no delay) and idle with SNIFF4 after 5 s. bta_dm_pm_set_mode (bta_dm_pm.c:629) runs it unless the peer's BTA
+ * record has no sniff bit ("Link policy disallows SNIFF, ignore request"). BTM_SetPowerMode then wakes a link
+ * whose sniff interval is above the 18 slot maximum (the 24 slots the Switch asks for with Bluetooth audio:
+ * BTM_SetPowerMode / btm_pm_snd_md_req, "needs to wake, then sleep") and sniffs it again, while the Switch
+ * negotiates its own interval: mode changes crossing on the air, with ACL data queued. Measured: every stuck
+ * link of the traces of 2026-12-02 (BTM mode SNIFF / PENDING 0x85, controller window 0 of 9) came 1 to 2 s after
+ * a 24 slot sniff and two more sniff entries; with the policy cleared (key 0x04 = 0) none did.
+ *
+ * So the BTA record loses sniff, and the controller (BTM_SetLinkPolicy, HCI Write Link Policy Settings) keeps
+ * it: the Switch's own sniff requests are accepted, ours are never made. Nothing else rewrites the BTA record
+ * of a HID link (bta_dm_policy_cback: only the role-switch bit for A2DP links). BTC task. */
+bool shim_pm_quiet(const uint8_t peer[6])
+{
+    BD_ADDR addr;
+    memcpy(addr, peer, sizeof(addr));
+    tBTA_DM_PEER_DEVICE *dev = bta_dm_find_peer_device(addr);
+    if (!dev) {
+        return false;
+    }
+    UINT16 policy = dev->link_policy | SNIFF_POLICY_BITS;
+    dev->link_policy &= (UINT16)~(HCI_ENABLE_SNIFF_MODE | HCI_ENABLE_PARK_MODE);
+    BTM_SetLinkPolicy(addr, &policy);
+    return true;
+}
+
 bool shim_pm_state(const uint8_t peer[6], shim_pm_t *out)
 {
     BD_ADDR addr;
@@ -92,7 +121,14 @@ bool shim_pm_state(const uint8_t peer[6], shim_pm_t *out)
  * second connection of a run on: btm_cb.pm_pend_link_hdl equals the live link's handle while the
  * link sits in sniff). Every BTM_SetPowerMode, and so bta_sys_clear_policy's wake-up, is then stored
  * behind it and never sent. Drop the stale pending marker and send HCI Exit_Sniff_Mode ourselves;
- * the controller's mode-change event then updates BTM's record as usual. BTC task. */
+ * the controller's mode-change event then updates BTM's record as usual.
+ *
+ * The marker is one for all links, and btm_pm_proc_cmd_status (btm_pm.c) clears it only when it finds the
+ * record of the link the command went to. A command still in flight when its link died leaves that link's
+ * handle behind. Measured on every second connection of a run (ACL handles alternate 0x80 / 0x81): ACL 0x80
+ * with the marker on 0x81, the link before; BTM_SetPowerMode then stores every command for every link, for
+ * ever, and the log reads "power command pending on 0x81" next to "acl 0x80". So the marker goes when it is
+ * ours (the case above) and also when it names a link that no longer exists. BTC task. */
 bool shim_force_active(const uint8_t peer[6])
 {
     BD_ADDR addr;
@@ -101,7 +137,8 @@ bool shim_force_active(const uint8_t peer[6])
     if (!acl) {
         return false;
     }
-    if (btm_cb.pm_pend_link_hdl == acl->hci_handle) {
+    UINT16 pend = btm_cb.pm_pend_link_hdl;
+    if (pend != BTM_INVALID_HANDLE && (pend == acl->hci_handle || btm_handle_to_acl(pend) == NULL)) {
         btm_cb.pm_pend_link_hdl = BTM_INVALID_HANDLE;
     }
     uint8_t handle[2] = {(uint8_t)(acl->hci_handle & 0xFF), (uint8_t)(acl->hci_handle >> 8)};

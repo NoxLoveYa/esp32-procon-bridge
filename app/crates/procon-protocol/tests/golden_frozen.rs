@@ -5,11 +5,19 @@
 use sha2::{Digest, Sha256};
 
 /// File name and the SHA-256 of its content with CRLF turned into LF.
-const FROZEN: &[(&str, &str, &str)] = &[(
-    "protocol.json",
-    include_str!("golden/protocol.json"),
-    "480c096d19853167c44a9b7fbc4d5a1f1cc6ef12dd7cedffc53cfaaf2d55cd28",
-)];
+const FROZEN: &[(&str, &str, &str)] = &[
+    (
+        "protocol.json",
+        include_str!("golden/protocol.json"),
+        "480c096d19853167c44a9b7fbc4d5a1f1cc6ef12dd7cedffc53cfaaf2d55cd28",
+    ),
+    // Not from Python: hand-checked, added in 0.5.1 (sniff takes 0..2); tests/golden.rs `config_keys_of_0_5_1`.
+    (
+        "config_keys_0_5_1.json",
+        include_str!("golden/config_keys_0_5_1.json"),
+        "bfbf0b623434dd0f710b4d60e7b7927a6a2b15c1aa0da640e2d344f4b6d750cc",
+    ),
+];
 
 fn sha256_lf(text: &str) -> String {
     let normalised = text.replace("\r\n", "\n");

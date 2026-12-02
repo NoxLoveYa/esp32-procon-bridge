@@ -72,7 +72,8 @@ impl<P: Platform> Bridge<P> {
         self.backoff_recover(now_us);
         let streaming = self.f.streaming.get();
         let gap_ms = if streaming {
-            self.f.gap_ms.get()
+            // A sniffing link carries one report per sniff interval at most (see `sniff_pace_ms`).
+            self.f.gap_ms.get().max(self.sniff_pace_ms())
         } else {
             t.handshake_interval_ms
         };
@@ -216,7 +217,7 @@ impl<P: Platform> Bridge<P> {
             self.f.sniff_enforce_ms.set(enforce.get());
             self.f.sniff_enforce_tries.set(0);
             self.set_state(STATE_STREAMING);
-            if self.settings.allow_sniff() == 0
+            if self.settings.allow_sniff() != crate::rtcfg::SNIFF_ALLOW
                 && !self.post_quirk(crate::hal::QuirkOp::ApplyPolicy)
             {
                 log!(self, "sniff policy change not queued");

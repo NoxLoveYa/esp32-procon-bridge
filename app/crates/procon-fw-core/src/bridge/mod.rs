@@ -196,6 +196,7 @@ impl<P: Platform> Bridge<P> {
                 host: [0; 6],
                 link_addr: [0; 6],
                 sniff_cleared: false,
+                pm_quiet: false,
             }),
             send: Shared::new(SendLocal {
                 tick: Us32::ZERO,
