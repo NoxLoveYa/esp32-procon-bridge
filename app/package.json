@@ -24,7 +24,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@vitejs/plugin-react": "^5",
-    "esbuild": "^0.25",
+    "esbuild": "^0.28",
     "typescript": "^5",
     "vite": "^7"
   }
