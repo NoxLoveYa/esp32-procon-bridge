@@ -13,7 +13,7 @@ procon-protocol = { path = "crates/procon-protocol" }
 bridge-core = { path = "crates/bridge-core" }
 firmware-flash = { path = "crates/firmware-flash" }
 procon-boards = { path = "crates/procon-boards" }
-windows = "0.62"
+windows = "0.101"
 hidapi = "2.6.7"
 serialport = "4.10.1"
 espflash = { version = "=4.7.0", default-features = false, features = ["serialport"] }
